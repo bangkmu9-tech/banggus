@@ -6430,6 +6430,25 @@ async function loadViuAccess() {
 function viuCopyButton(label, kind, text) {
   return '<button class="btn btn-sm" data-viu-kind="' + kind + '" data-text="' + encodeURIComponent(text) + '" onclick="copyViuField(this)">' + label + '</button>';
 }
+// Baris Gmail / Password yang bisa dimunculkan & disembunyikan (ikon mata sama seperti di form login)
+var VIU_MASK = '••••••••••';
+function viuSecretField(title, name, value) {
+  var label = 'Tampilkan ' + name;
+  return '<div style="margin-top:8px;font-size:10px;color:var(--text-2);">' + title + '</div>'
+    + '<div class="pw-wrap" style="min-height:34px;display:flex;align-items:center;">'
+    + '<div class="mono" style="font-size:12px;word-break:break-all;color:var(--text-0);padding-right:44px;">' + VIU_MASK + '</div>'
+    + '<button type="button" class="pw-toggle" data-name="' + name + '" data-text="' + encodeURIComponent(value) + '" onclick="toggleViuSecret(this)" aria-label="' + label + '" aria-pressed="false" title="' + label + '">' + PW_ICON_SHOW + '</button>'
+    + '</div>';
+}
+function toggleViuSecret(btn) {
+  var show = btn.getAttribute('aria-pressed') !== 'true';
+  var value = btn.parentNode.firstChild;
+  value.textContent = show ? decodeURIComponent(btn.getAttribute('data-text') || '') : VIU_MASK;
+  btn.innerHTML = show ? PW_ICON_HIDE : PW_ICON_SHOW;
+  btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+  var label = (show ? 'Sembunyikan ' : 'Tampilkan ') + btn.getAttribute('data-name');
+  btn.setAttribute('aria-label', label); btn.title = label;
+}
 function viuAccountCard(item, serialNo) {
   var email = String(item.email || '');
   var password = String(item.password || '');
@@ -6438,10 +6457,8 @@ function viuAccountCard(item, serialNo) {
   var badge = item.isNew ? '<span class="badge badge-ok">Akun Baru</span>' : '<span class="badge badge-muted">Akun Perangkat</span>';
   return '<div style="padding:12px;border:1px solid rgba(139,92,246,.35);border-radius:12px;background:var(--bg-0);">'
     + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;"><b style="font-size:12px;color:#a78bfa;">Akun VIU Premium' + (serialNo ? ' No.' + serialNo : '') + '</b>' + badge + '</div>'
-    + '<div style="margin-top:9px;font-size:10px;color:var(--text-2);">Email (Gmail)</div>'
-    + '<div class="mono" style="font-size:12px;word-break:break-all;color:var(--text-0);margin-top:2px;">' + escapeHtml(email) + '</div>'
-    + '<div style="margin-top:8px;font-size:10px;color:var(--text-2);">Password</div>'
-    + '<div class="mono" style="font-size:12px;word-break:break-all;color:var(--text-0);margin-top:2px;">' + escapeHtml(password) + '</div>'
+    + viuSecretField('Email (Gmail)', 'email', email)
+    + viuSecretField('Password', 'password', password)
     + (when ? '<div style="margin-top:7px;font-size:10px;color:var(--text-2);">' + escapeHtml(when) + '</div>' : '')
     + '<div style="display:flex;flex-wrap:wrap;gap:7px;margin-top:10px;">'
     + viuCopyButton('Salin Email', 'email', email)
