@@ -72,6 +72,20 @@ function isAdminPinValid(pin) {
 // ====== KONFIGURASI MASA BERLAKU BONUS LIMIT REQUEST ======
 const BONUS_EXPIRY_MS = Number.MAX_SAFE_INTEGER; // bonus request dari redeem tidak kedaluwarsa
 const BASE_QUOTA = 2;
+// Status VIP aktif HANYA dihitung dari limit request hasil pembelian/pemberian VIP (baseQuota).
+// Limit dari kode redeem (bonusQuota) tidak ikut dihitung sebagai VIP: begitu limit VIP habis,
+// user otomatis menjadi user biasa dan sisa limit redeem tetap bisa dipakai di fitur non-VIP.
+// Pemakaian selalu memakai limit VIP lebih dulu (daftar pemakaian bersifat berurutan), baru limit redeem.
+function isVipActiveUser(u) {
+  if (!u || !u.isVipAccount) return false;
+  const used = u.activatedEmails ? u.activatedEmails.length : 0;
+  return used < Number(u.baseQuota || BASE_QUOTA);
+}
+function userVipRemainingRequests(u) {
+  if (!u || !u.isVipAccount) return 0;
+  const used = u.activatedEmails ? u.activatedEmails.length : 0;
+  return Math.max(0, Number(u.baseQuota || BASE_QUOTA) - used) * 10;
+}
 
 // ====== BATAS HARIAN REACT WHATSAPP ======
 // Maksimal 2x pemakaian per hari untuk SEMUA user (VIP TIDAK bisa bypass batas ini).
@@ -149,6 +163,7 @@ const FEATURE_ACCESS_DEFAULTS = {
   channelVote: { enabled: true, vipOnly: false },
   whatsappReact: { enabled: true, vipOnly: false },
   netflixPremium: { enabled: true, vipOnly: false },
+  viuPremium: { enabled: true, vipOnly: false },
   cinema: { enabled: true, vipOnly: false, regularOnly: false },
   orders: { enabled: true, vipOnly: false },
   vipshop: { enabled: true, vipOnly: false },
@@ -159,7 +174,7 @@ const FEATURE_ACCESS_DEFAULTS = {
   contact: { enabled: true, vipOnly: false }
 };
 // Fitur yang dapat dikontrol admin melalui panel akses fitur.
-const ADMIN_CONTROLLABLE_FEATURES = ['generator', 'hdfoto', 'capcutPro', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'cinema'];
+const ADMIN_CONTROLLABLE_FEATURES = ['generator', 'hdfoto', 'capcutPro', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
 function resolveFeatureId(id) {
   const s = String(id || '').toLowerCase();
   return ADMIN_CONTROLLABLE_FEATURES.find(f => f.toLowerCase() === s) || null;
@@ -194,10 +209,10 @@ async function checkCinemaAccess(username) {
   const feature = access.cinema || { enabled: true, vipOnly: false, regularOnly: false };
   const usedQuota = userObj.activatedEmails ? userObj.activatedEmails.length : 0;
   const totalQuota = Number(userObj.baseQuota || BASE_QUOTA) + Number(userObj.bonusQuota || 0);
-  const isVipActive = !!(userObj.isVipAccount && usedQuota < totalQuota);
+  const isVipActive = isVipActiveUser(userObj);
   if (!feature.enabled && !userObj.isAdmin) throw Object.assign(new Error('Fitur Nonton Film sedang dinonaktifkan admin.'), { statusCode: 403 });
   const needsUnlock = !!(feature.vipOnly && !isVipActive && !userObj.isAdmin);
-  if (feature.regularOnly && (isVipActive || userObj.isVipAccount) && !userObj.isAdmin) throw Object.assign(new Error('Fitur Nonton Film khusus user biasa (non-VIP). VIP tidak memakai fitur ini.'), { statusCode: 403 });
+  if (feature.regularOnly && isVipActive && !userObj.isAdmin) throw Object.assign(new Error('Fitur Nonton Film khusus user biasa (non-VIP). VIP tidak memakai fitur ini.'), { statusCode: 403 });
   return { userObj, feature, isVipActive, usedQuota, totalQuota, needsUnlock };
 }
 const CINEMA_UNLOCK_MS = 24 * 60 * 60 * 1000;
@@ -247,7 +262,7 @@ async function checkFeatureAccessForUser(username, featureId) {
   if (!userObj) throw Object.assign(new Error('User tidak valid!'), { statusCode: 403 });
   const usedQuota = userObj.activatedEmails ? userObj.activatedEmails.length : 0;
   const totalQuota = Number(userObj.baseQuota || BASE_QUOTA) + Number(userObj.bonusQuota || 0);
-  const isVipActive = !!(userObj.isVipAccount && usedQuota < totalQuota);
+  const isVipActive = isVipActiveUser(userObj);
   if (!feature.enabled && !userObj.isAdmin) throw Object.assign(new Error('Fitur sedang dinonaktifkan admin.'), { statusCode: 403 });
   if (feature.vipOnly && !isVipActive && !userObj.isAdmin) throw Object.assign(new Error('Fitur ini khusus user VIP.'), { statusCode: 403 });
   return { userObj, feature, isVipActive, usedQuota, totalQuota };
@@ -263,12 +278,12 @@ async function getApiAccessFromDb() {
   const saved = snap.exists() ? snap.val() : {};
   return listControllableApiPaths().map(p => ({ path: p, vipOnly: !!(saved[apiAccessKey(p)] && saved[apiAccessKey(p)].vipOnly) }));
 }
-// Limit request VIP habis -> akun otomatis kembali jadi user biasa (VIP baru aktif lagi bila beli / diberi VIP).
+// Limit request VIP (bukan limit redeem) habis -> akun otomatis kembali jadi user biasa (VIP baru aktif lagi bila beli / diberi VIP).
 async function demoteExhaustedVip(username) {
   const clean = String(username || '').toLowerCase();
   if (!clean) return;
   const u = await getUserFromDb(clean);
-  if (!u || u.isAdmin || !u.isVipAccount || userRequestStats(u).remainingRequests > 0) return;
+  if (!u || u.isAdmin || !u.isVipAccount || isVipActiveUser(u)) return;
   // update hanya field ini agar tidak menimpa perubahan lain yang berjalan bersamaan
   await update(ref(db, 'users/' + clean), { isVipAccount: false });
   console.log('[VIP] Limit request habis, ' + clean + ' kembali jadi user biasa');
@@ -281,7 +296,7 @@ async function checkApiAccess(apiPath, username) {
   const clean = String(username).toLowerCase();
   await checkAndExpireBonusQuota(clean);
   const u = await getUserFromDb(clean);
-  if (u && (u.isAdmin || (u.isVipAccount && userRequestStats(u).remainingRequests > 0))) return;
+  if (u && (u.isAdmin || isVipActiveUser(u))) return;
   throw Object.assign(safeErr('API ini khusus user VIP'), { statusCode: 403 });
 }
 // Jalur /api/bangguss-rest/ memakai nama action; disamakan dengan endpoint v5 agar tidak bisa dilewati.
@@ -373,7 +388,7 @@ async function consumeFeatureQuota(username, featureId) {
   if (!feature.enabled && !userObj.isAdmin) throw Object.assign(new Error('Fitur sedang dinonaktifkan admin.'), { statusCode: 403 });
   const usedQuota = userObj.activatedEmails ? userObj.activatedEmails.length : 0;
   const totalQuota = Number(userObj.baseQuota || BASE_QUOTA) + Number(userObj.bonusQuota || 0);
-  const isVipActive = !!(userObj.isVipAccount && usedQuota < totalQuota);
+  const isVipActive = isVipActiveUser(userObj);
   if (feature.vipOnly && !isVipActive && !userObj.isAdmin) throw Object.assign(new Error('Fitur ini khusus user VIP.'), { statusCode: 403 });
   if (!userObj.isAdmin && usedQuota >= totalQuota) throw Object.assign(new Error('Limit request habis!'), { statusCode: 403 });
   const quotaEntry = featureId + '_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
@@ -1893,8 +1908,9 @@ function buildSessionPayload(username, userObj) {
     usedQuota: userObj.activatedEmails ? userObj.activatedEmails.length : 0,
     bonusQuota: userObj.bonusQuota || 0,
     totalQuota: (userObj.baseQuota || BASE_QUOTA) + (userObj.bonusQuota || 0),
-    isVip: !!(userObj.isVipAccount && (userObj.activatedEmails ? userObj.activatedEmails.length : 0) < ((userObj.baseQuota || BASE_QUOTA) + (userObj.bonusQuota || 0))),
-    vipUntil: userObj.vipUntil || 0
+    isVip: isVipActiveUser(userObj),
+    vipUntil: userObj.vipUntil || 0,
+    vipRemainingRequests: userVipRemainingRequests(userObj)
   };
 }
 
@@ -2009,6 +2025,7 @@ const REQUEST_LOG_RULES = [
   { path: '/api/channel-vote',            method: 'POST', type: 'vote', orderType: 'channel-vote',      label: 'Vote Saluran',     detail: (b) => [b.url, b.count ? ('x' + b.count) : ''].filter(Boolean).join(' ') },
   { path: '/api/whatsapp-react',          method: 'POST', type: 'whatsapp-react', orderType: 'whatsapp-react', label: 'React WhatsApp', detail: (b) => [b.url, b.emojis].filter(Boolean).join(' • ') },
   { path: '/api/netflix/generate',        method: 'POST', type: 'netflix',   label: 'Netflix Premium • Generate', detail: (b) => 'Model ' + String(b.model || 'v1').toUpperCase() },
+  { path: '/api/viu/generate',            method: 'POST', type: 'viu',       label: 'VIU Premium • Generate', detail: (b) => 'jumlah ' + (Number(b.count) || 1) + ' akun' },
   { path: '/api/banggus-ai/chat',         method: 'POST', type: 'ai',        label: 'Banggus AI', detail: (b) => 'model ' + String(b.model || '-').slice(0, 40) + ' • ' + String(b.message || '').length + ' karakter' + (b.image ? ' • foto' : '') + (b.file ? ' • file' : '') },
   { path: '/api/redeem',                  method: 'POST', type: 'redeem',    label: 'Tukar kode redeem' },
   { path: '/api/qris/create',             method: 'POST', type: 'vip',       label: 'Beli VIP • Buat QRIS' },
@@ -2972,6 +2989,8 @@ const FEATURE_ROUTES = [
     api: ['/api/whatsapp-react', '/api/whatsapp-react/daily', '/api/whatsapp-channel-check', '/api/whatsapp-proxy-check'] },
   { id: 'netflixPremium', name: 'Netflix Premium', path: '/netflix-premium', aliases: ['/netflix', '/netflix-token'],
     api: ['/api/netflix/generate', '/api/netflix/history', '/api/netflix/stock'] },
+  { id: 'viuPremium', name: 'VIU Premium', path: '/viu-premium', aliases: ['/viu', '/viu-premium', '/viu-account'],
+    api: ['/api/viu/generate', '/api/viu/history'] },
   { id: 'cinema', name: 'Nonton Film', path: '/nonton-film', aliases: ['/cinema', '/film', '/movie', '/nonton'],
     api: ['/api/cinema/access', '/api/cinema/trending', '/api/cinema/search', '/api/cinema/title', '/api/cinema/season', '/api/cinema/stream'] },
   { id: 'orders', name: 'Orderan Saya', path: '/orderan', aliases: ['/orders', '/order'],
@@ -3089,7 +3108,7 @@ async function analyticsReport(range) {
     snapshot.used += st.usedRequests;
     snapshot.remaining += st.remainingRequests;
     if (st.remainingRequests <= 0) snapshot.exhausted++;
-    if (u.isVipAccount && st.remainingRequests > 0) snapshot.vip++;
+    if (isVipActiveUser(u)) snapshot.vip++;
   }
 
   const topUsers = Object.entries(perUser).sort((x, y) => y[1] - x[1]).slice(0, 5).map(([username, requests]) => ({ username, requests }));
@@ -3127,6 +3146,7 @@ const API_KEY_PROTECTED_PATHS = [
   '/api/whatsapp-react', '/api/whatsapp-react/daily',
   '/api/whatsapp-channel-check', '/api/whatsapp-proxy-check',                  // React WhatsApp
   '/api/netflix/generate', '/api/netflix/stock', '/api/netflix/history',       // Netflix Premium
+  '/api/viu/generate', '/api/viu/history',                                      // VIU Premium
   '/api/banggus-ai/chat', '/api/banggus-ai/settings',                          // Banggus AI
   ...KYZZ_TOOLS_ENDPOINTS.map(e => e.path)                                     // Tools (kyzznekoo: tools/imgbb/search/stalk/download)
 ];
@@ -4253,6 +4273,7 @@ const htmlTemplate = `<!DOCTYPE html>
     <button onclick="switchView('channelVote')" data-nav="channelVote" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="20" x2="6" y2="12"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="18" y1="20" x2="18" y2="16"/><line x1="2" y1="20" x2="22" y2="20"/></svg>Vote Saluran<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
     <button onclick="switchView('whatsappReact')" data-nav="whatsappReact" class="nav-link"><span style="font-size:16px;">💬</span> React WhatsApp<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
     <button onclick="switchView('netflixPremium')" data-nav="netflixPremium" class="nav-link"><span style="font-weight:900;color:#ff6670;font-size:17px;letter-spacing:-2px;margin-right:2px;">N</span>Netflix Premium<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
+    <button onclick="switchView('viuPremium')" data-nav="viuPremium" class="nav-link"><span style="font-weight:900;color:#a78bfa;font-size:17px;letter-spacing:-2px;margin-right:2px;">V</span>VIU Premium<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
     <button onclick="switchView('cinema')" data-nav="cinema" class="nav-link"><span style="font-size:16px;">🎬</span>Nonton Film<span class="badge badge-ok" style="margin-left:auto;font-size:9px;padding:1px 6px;">NO LIMIT</span></button>
     <button onclick="BanggusAI.open()" data-nav="banggusai" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><path d="M7.5 7.5l2 2m5 5 2 2m0-9-2 2m-5 5-2 2"/><circle cx="12" cy="12" r="4"/></svg>AI Banggus<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">AI</span></button>
     <button onclick="switchView('orders')" data-nav="orders" class="nav-link orders-nav"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>Orderan Saya</button>
@@ -4418,10 +4439,6 @@ const htmlTemplate = `<!DOCTYPE html>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
         <div class="stat" style="border-color:rgba(34,211,238,0.3);"><div><div class="stat-label">Limit Request</div><div id="hd-quota-display" class="stat-value">0</div></div></div>
         <div class="stat" style="border-color:rgba(34,211,238,0.3);"><div><div class="stat-label">Reset</div><div id="hd-reset-display" class="stat-value">24 Jam</div></div></div>
-      </div>
-      <div style="padding:10px 12px; background:var(--info-soft); border:1px solid rgba(96,165,250,0.25); border-radius:10px; font-size:11px; color:var(--info); display:flex; gap:6px; align-items:flex-start;">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="margin-top:1px; flex-shrink:0;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-        <span><strong>Limit Request</strong> sama dengan semua fitur — setiap generate HD = -10 limit request. Jika gagal, limit request otomatis dikembalikan.</span>
       </div>
       <div class="card" style="border-color:rgba(34,211,238,0.3); display:flex; flex-direction:column; gap:12px;">
         <div class="section-head" style="color:#67e8f9;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>Upload Foto</div>
@@ -4772,9 +4789,6 @@ const htmlTemplate = `<!DOCTYPE html>
         <div style="display:flex; align-items:center; gap:10px;">
           <div><div class="section-head" style="margin:0;">CapCut Pro</div><div id="capcut-access-text" style="font-size:10.5px;color:var(--text-2);">Memuat akses...</div></div>
         </div>
-        <div style="margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);">
-          <div style="font-size:11px;color:var(--text-1);">Fitur ini menggunakan <b>limit request akun yang sama</b>. Satu proses sukses memakai 10 request dari limit request akun.</div>
-        </div>
         <div style="margin-top:10px;"><label class="field-label">Referral <span style="color:var(--text-2);font-weight:400;text-transform:none;">(opsional)</span></label><input type="text" id="capcut-referral" placeholder="referral" value="referral" class="inp"></div>
         <button id="btn-capcut-pro" onclick="handleCapcutPro()" class="btn" style="width:100%;margin-top:10px;background:linear-gradient(135deg,#7c3aed,#4f46e5);color:white;">Aktifkan CapCut Pro</button>
         <div id="capcut-loading" class="hide" style="font-size:11px;color:var(--text-2);text-align:center;padding:10px;">Memproses...</div>
@@ -4787,9 +4801,6 @@ const htmlTemplate = `<!DOCTYPE html>
         <div class="section-head" style="margin:0;">Suntik Sosmed</div>
         <div id="ig-access-text" style="font-size:10.5px;color:var(--text-2);margin-top:3px;">Memuat akses...</div>
         <div id="ig-daily-count" style="font-size:11px;color:var(--text-1);margin-top:4px;">Pemakaian hari ini: —/2</div>
-        <div style="margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);font-size:11px;color:var(--text-1);">
-          Pilih layanan Suntik Sosmed di bawah. <b>Batas harian 2x untuk setiap akun</b> (termasuk VIP), reset pukul 00.00 WIB. Setiap proses juga memakai limit request akun yang sama; proses gagal mengembalikan limit dan jatah harian.
-        </div>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
           <div><label class="field-label">Layanan *</label>
             <select id="ig-service" class="inp" onchange="onInstagramServiceChange()">
@@ -4812,9 +4823,6 @@ const htmlTemplate = `<!DOCTYPE html>
       <div class="card" style="padding:14px;border-color:rgba(59,130,246,.35);">
         <div class="section-head" style="margin:0;">Vote Saluran</div>
         <div id="cv-access-text" style="font-size:10.5px;color:var(--text-2);margin-top:3px;">Memuat akses...</div>
-        <div style="margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);font-size:11px;color:var(--text-1);">
-          Kirim suara ke polling saluran WhatsApp. Satu proses memakai <b>10 request</b> dari limit request akun (sistem limit yang sama), dengan maksimal <b>10 vote</b> per proses.<br><b style="color:var(--warn);">Khusus fitur ini: limit request tetap berkurang baik vote berhasil maupun gagal/tidak terkonfirmasi (tidak dikembalikan).</b>
-        </div>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
           <div><label class="field-label">URL Postingan Polling Saluran *</label><input type="url" id="cv-url" class="inp" placeholder="https://whatsapp.com/channel/..." autocomplete="url"></div>
           <div><label class="field-label">Nomor Opsi Vote *</label><input type="number" id="cv-number" class="inp" value="1" min="1" max="9" inputmode="numeric"><div style="font-size:9.5px;color:var(--text-2);margin-top:3px;">Nomor urut opsi pada polling (1 = opsi pertama).</div></div>
@@ -4829,9 +4837,6 @@ const htmlTemplate = `<!DOCTYPE html>
     <div id="section-whatsappReact" class="hide" style="display:flex;flex-direction:column;gap:10px;">
       <div class="card" style="padding:14px;border-color:rgba(34,197,94,.35);">
         <div class="section-head" style="margin:0;">React WhatsApp</div>
-        <div style="margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);font-size:11px;color:var(--text-1);">
-          <b>Limit Request</b> sama dengan semua fitur. Setiap React WhatsApp memakai <b>10 request</b>, otomatis dikembalikan jika gagal. Pemeriksaan saluran tidak mengirim reaction dan tidak memakai limit. Selain itu, fitur ini dibatasi <b>2x per hari</b> untuk semua user (VIP tetap kena batas yang sama) dan reset otomatis setiap pukul 00:00 WIB.
-        </div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);margin-top:10px;font-size:11px;">
           <div><div style="font-weight:800;color:var(--text-1);">Pemakaian hari ini</div><div style="font-size:9.5px;color:var(--text-2);margin-top:2px;">Maksimal 2x/hari • semua user termasuk VIP</div></div>
           <span id="wr-daily-count" class="mono" style="font-weight:800;color:var(--text-1);white-space:nowrap;">—/2</span>
@@ -4862,7 +4867,6 @@ const htmlTemplate = `<!DOCTYPE html>
           </div>
           <div class="mono" style="font-size:12px;color:var(--text-2);white-space:nowrap;"><span id="netflix-stock-count" style="font-weight:800;font-size:13px;">Memuat</span> stok</div>
         </div>
-        <div style="margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);font-size:11px;color:var(--text-1);"><b>Model V1</b> mengambil link dari stok yang diisi admin. <b>Model V2</b> mengambil link otomatis dari layanan generator (tanpa stok admin). Keduanya memakai limit request yang sama: satu kali generate menggunakan <b>10 request</b> dari limit akun yang sama.</div>
         <div style="margin-top:10px;"><label class="field-label">Model Netflix *</label>
           <select id="netflix-model" class="inp" onchange="onNetflixModelChange()">
             <option value="v1">Netflix Model V1</option>
@@ -4876,6 +4880,19 @@ const htmlTemplate = `<!DOCTYPE html>
       <div class="card" style="padding:14px;display:flex;flex-direction:column;gap:10px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><div class="section-head" style="margin:0;">Riwayat Netflix <span id="netflix-history-model" style="font-size:10px;font-weight:800;color:#ff6670;">Model V1</span></div><button onclick="loadNetflixHistory()" class="btn btn-ghost btn-xs">↻ Refresh</button></div>
         <div id="netflix-history-list" style="display:flex;flex-direction:column;gap:9px;max-height:420px;overflow-y:auto;overscroll-behavior:contain;padding-right:4px;-webkit-overflow-scrolling:touch;"><div style="font-size:11px;color:var(--text-2);text-align:center;padding:12px;">Memuat riwayat...</div></div>
+      </div>
+    </div>
+
+    <div id="section-viuPremium" class="hide" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="card" style="padding:14px;border-color:rgba(139,92,246,.4);background:linear-gradient(160deg,rgba(139,92,246,.08),var(--bg-1) 42%);">
+        <div style="display:flex;align-items:center;gap:10px;"><div style="font-size:30px;font-weight:900;color:#a78bfa;letter-spacing:-4px;">V</div><div><div class="section-head" style="margin:0;">VIU Premium</div><div id="viu-access-text" style="font-size:10.5px;color:var(--text-2);margin-top:3px;">Memuat akses...</div></div></div>
+        <button id="btn-viu-generate" onclick="handleViuGenerate()" class="btn" style="width:100%;margin-top:12px;background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;">Generate VIU Premium</button>
+        <div id="viu-progress" class="hide" style="font-size:11px;color:var(--text-2);text-align:center;padding:10px;">Mengambil akun...</div>
+        <div id="viu-result" style="margin-top:10px;display:flex;flex-direction:column;gap:9px;"></div>
+      </div>
+      <div class="card" style="padding:14px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><div class="section-head" style="margin:0;">Riwayat Akun VIU Premium</div><button onclick="loadViuHistory()" class="btn btn-ghost btn-xs">Refresh</button></div>
+        <div id="viu-history-list" style="display:flex;flex-direction:column;gap:9px;max-height:420px;overflow-y:auto;overscroll-behavior:contain;padding-right:4px;-webkit-overflow-scrolling:touch;"><div style="font-size:11px;color:var(--text-2);text-align:center;padding:12px;">Memuat riwayat...</div></div>
       </div>
     </div>
 
@@ -5902,7 +5919,7 @@ function switchView(viewName) {
   document.body.classList.toggle('chat-wide', viewName === 'chat');
   document.querySelectorAll('[data-nav]').forEach(el => { el.classList.toggle('active', el.dataset.nav === viewName); });
   { const dr = document.getElementById('nav-drawer'); if (dr && dr.classList.contains('open')) toggleMenu(); }
-  ['terminal-view','section-profile','section-announcement','section-chat','section-admin','section-request','section-vipshop','section-hdfoto','section-orders','section-contact','section-analytics','section-accessControl','section-capcutpro','section-instagramLikes','section-channelVote','section-whatsappReact','section-netflixPremium','section-cinema','section-restApi'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hide'); });
+  ['terminal-view','section-profile','section-announcement','section-chat','section-admin','section-request','section-vipshop','section-hdfoto','section-orders','section-contact','section-analytics','section-accessControl','section-capcutpro','section-instagramLikes','section-channelVote','section-whatsappReact','section-netflixPremium','section-viuPremium','section-cinema','section-restApi'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hide'); });
   stopNetflixStockPolling();
   document.body.classList.toggle('cinema-mode', viewName === 'cinema');
   document.getElementById('cinema-search-btn').classList.toggle('hide', viewName !== 'cinema');
@@ -5915,6 +5932,7 @@ function switchView(viewName) {
   else if (viewName === 'channelVote') { document.getElementById('section-channelVote').classList.remove('hide'); loadChannelVoteAccess(); }
   else if (viewName === 'whatsappReact') { document.getElementById('section-whatsappReact').classList.remove('hide'); loadWhatsAppReactAccess(); }
   else if (viewName === 'netflixPremium') { document.getElementById('section-netflixPremium').classList.remove('hide'); loadNetflixAccess(); loadNetflixHistory(); startNetflixStockPolling(); }
+  else if (viewName === 'viuPremium') { document.getElementById('section-viuPremium').classList.remove('hide'); loadViuAccess(); loadViuHistory(); }
   else if (viewName === 'cinema') { document.getElementById('section-cinema').classList.remove('hide'); loadCinemaAccess(); }
   else if (viewName === 'vipshop') {
     document.getElementById('section-vipshop').classList.remove('hide');
@@ -6385,6 +6403,114 @@ async function adminAddNetflixTokens() {
     await adminLoadNetflixStock();
     await loadNetflixStock(); // sinkronkan kartu stok user bila sedang terbuka
   } catch(e) { showToast(e.message || 'Gagal menambahkan stok','error'); }
+}
+
+// ====== VIU PREMIUM GENERATOR (email Gmail + password, langsung bisa disalin) ======
+function viuAuthPayload() { return { username: loggedInUsername, token: localStorage.getItem('authToken') || '' }; }
+
+async function loadViuAccess() {
+  const label = document.getElementById('viu-access-text');
+  const btn = document.getElementById('btn-viu-generate');
+  if (!label || !btn || !loggedInUsername) return;
+  try {
+    const r = await fetch('/api/feature-access?feature=viuPremium&username=' + encodeURIComponent(loggedInUsername));
+    const d = await r.json();
+    if (!d.success) throw new Error(d.message || 'Gagal memuat akses');
+    if (!d.enabled && !isAdminUser) label.textContent = 'Fitur dinonaktifkan admin';
+    else if (d.vipOnly && !d.isVip && !isAdminUser) label.textContent = 'Khusus VIP';
+    else label.textContent = d.vipOnly ? 'Khusus VIP' : 'Tersedia untuk semua user';
+    const blocked = (!d.enabled && !isAdminUser) || (d.vipOnly && !d.isVip && !isAdminUser);
+    btn.disabled = blocked;
+    if (!d.enabled && !isAdminUser) btn.textContent = 'Fitur dinonaktifkan';
+    else if (d.vipOnly && !d.isVip && !isAdminUser) btn.textContent = 'Khusus VIP';
+    else btn.textContent = 'Generate VIU Premium';
+  } catch (e) { label.textContent = 'Gagal memuat akses fitur'; }
+}
+
+function viuCopyButton(label, kind, text) {
+  return '<button class="btn btn-sm" data-viu-kind="' + kind + '" data-text="' + encodeURIComponent(text) + '" onclick="copyViuField(this)">' + label + '</button>';
+}
+function viuAccountCard(item, serialNo) {
+  var email = String(item.email || '');
+  var password = String(item.password || '');
+  var combo = email + ':' + password;
+  var when = item.timestamp ? new Date(item.timestamp).toLocaleString('id-ID') : '';
+  var badge = item.isNew ? '<span class="badge badge-ok">Akun Baru</span>' : '<span class="badge badge-muted">Akun Perangkat</span>';
+  return '<div style="padding:12px;border:1px solid rgba(139,92,246,.35);border-radius:12px;background:var(--bg-0);">'
+    + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;"><b style="font-size:12px;color:#a78bfa;">Akun VIU Premium' + (serialNo ? ' No.' + serialNo : '') + '</b>' + badge + '</div>'
+    + '<div style="margin-top:9px;font-size:10px;color:var(--text-2);">Email (Gmail)</div>'
+    + '<div class="mono" style="font-size:12px;word-break:break-all;color:var(--text-0);margin-top:2px;">' + escapeHtml(email) + '</div>'
+    + '<div style="margin-top:8px;font-size:10px;color:var(--text-2);">Password</div>'
+    + '<div class="mono" style="font-size:12px;word-break:break-all;color:var(--text-0);margin-top:2px;">' + escapeHtml(password) + '</div>'
+    + (when ? '<div style="margin-top:7px;font-size:10px;color:var(--text-2);">' + escapeHtml(when) + '</div>' : '')
+    + '<div style="display:flex;flex-wrap:wrap;gap:7px;margin-top:10px;">'
+    + viuCopyButton('Salin Email', 'email', email)
+    + viuCopyButton('Salin Password', 'password', password)
+    + viuCopyButton('Salin Email:Password', 'combo', combo)
+    + '</div></div>';
+}
+function copyViuField(btn) {
+  var text = '';
+  try { text = decodeURIComponent(btn.getAttribute('data-text') || ''); } catch (e) { text = btn.getAttribute('data-text') || ''; }
+  var kind = btn.getAttribute('data-viu-kind') || 'teks';
+  var labelText = kind === 'email' ? 'Email' : (kind === 'password' ? 'Password' : 'Email:Password');
+  function done(ok) { showToast(ok ? labelText + ' berhasil disalin' : 'Gagal menyalin', ok ? 'success' : 'error'); }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function() { done(true); }, function() { done(false); });
+  } else {
+    var t = document.createElement('textarea');
+    t.value = text;
+    t.style.position = 'fixed';
+    t.style.opacity = '0';
+    document.body.appendChild(t);
+    t.select();
+    try { document.execCommand('copy'); done(true); } catch (e) { done(false); }
+    t.remove();
+  }
+}
+async function loadViuHistory() {
+  var box = document.getElementById('viu-history-list');
+  if (!box || !loggedInUsername) return;
+  box.innerHTML = '<div style="font-size:11px;color:var(--text-2);text-align:center;padding:12px;">Memuat riwayat...</div>';
+  try {
+    const r = await fetch('/api/viu/history?username=' + encodeURIComponent(loggedInUsername) + '&token=' + encodeURIComponent(localStorage.getItem('authToken') || ''));
+    const d = await r.json();
+    if (!d.success) throw new Error(d.message || 'Gagal');
+    box.innerHTML = (d.history && d.history.length) ? d.history.map(function(it) { return viuAccountCard(it, null); }).join('') : '<div style="font-size:11px;color:var(--text-2);text-align:center;padding:12px;">Belum ada akun VIU Premium yang digenerate.</div>';
+  } catch (e) { box.innerHTML = '<div style="font-size:11px;color:var(--err);text-align:center;padding:12px;">Gagal memuat riwayat akun.</div>'; }
+}
+function viuPushResult(html) {
+  var box = document.getElementById('viu-result');
+  if (!box) return;
+  box.insertAdjacentHTML('afterbegin', html);
+}
+async function requestViuAccount(count) {
+  const r = await fetch('/api/viu/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, viuAuthPayload(), { count: count || 1 })) });
+  const d = await r.json();
+  if (!d.success) { const er = new Error(d.message || 'Generate gagal'); er.apiData = d; throw er; }
+  const acc = (d.accounts && d.accounts[0]) || null;
+  if (!acc) throw new Error(d.message || 'Tidak ada akun yang dikembalikan.');
+  if (d.quotaInfo) updateQuotaDisplay(d.quotaInfo);
+  return { account: acc, raw: d };
+}
+async function handleViuGenerate() {
+  if (!loggedInUsername) return showToast('Silakan login terlebih dahulu', 'error');
+  const btn = document.getElementById('btn-viu-generate');
+  const prog = document.getElementById('viu-progress');
+  btn.disabled = true;
+  if (prog) prog.classList.remove('hide');
+  try {
+    const out = await requestViuAccount(1);
+    viuPushResult(viuAccountCard(out.account, null));
+    showToast('Akun VIU Premium berhasil digenerate', 'success');
+    await loadViuHistory();
+  } catch (e) {
+    showToast(e.message || 'Generate gagal', 'error');
+  } finally {
+    btn.disabled = false;
+    if (prog) prog.classList.add('hide');
+    await loadViuAccess();
+  }
 }
 
 // ====== FITUR NONTON FILM (tanpa potongan limit request) ======
@@ -6901,9 +7027,9 @@ function renderCinemaPlayer(s) {
 
 // ====== VISIBILITAS FITUR OTOMATIS ======
 // Fitur yang dinonaktifkan admin langsung hilang (menu + halaman) tanpa pesan "fitur dinonaktifkan".
-const VIEW_FEATURE_ID = { restApi:'restApi', generator:'generator', hdfoto:'hdfoto', capcutpro:'capcutPro', instagramLikes:'instagramLikes', channelVote:'channelVote', whatsappReact:'whatsappReact', netflixPremium:'netflixPremium', cinema:'cinema' };
-const FEATURE_VIEW_ORDER = ['restApi', 'generator', 'hdfoto', 'capcutpro', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'cinema'];
-const FEATURE_SECTION_IDS = { restApi:'section-restApi', generator:'terminal-view', hdfoto:'section-hdfoto', capcutpro:'section-capcutpro', instagramLikes:'section-instagramLikes', channelVote:'section-channelVote', whatsappReact:'section-whatsappReact', netflixPremium:'section-netflixPremium', cinema:'section-cinema' };
+const VIEW_FEATURE_ID = { restApi:'restApi', generator:'generator', hdfoto:'hdfoto', capcutpro:'capcutPro', instagramLikes:'instagramLikes', channelVote:'channelVote', whatsappReact:'whatsappReact', netflixPremium:'netflixPremium', viuPremium:'viuPremium', cinema:'cinema' };
+const FEATURE_VIEW_ORDER = ['restApi', 'generator', 'hdfoto', 'capcutpro', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
+const FEATURE_SECTION_IDS = { restApi:'section-restApi', generator:'terminal-view', hdfoto:'section-hdfoto', capcutpro:'section-capcutpro', instagramLikes:'section-instagramLikes', channelVote:'section-channelVote', whatsappReact:'section-whatsappReact', netflixPremium:'section-netflixPremium', viuPremium:'section-viuPremium', cinema:'section-cinema' };
 let featureAccessMap = null;
 let featureVisibilityTimer = null;
 
@@ -6958,8 +7084,8 @@ async function loadAdminFeatureAccess() {
     const res = await fetch('/api/admin/feature-access?username=' + encodeURIComponent(loggedInUsername) + '&token=' + encodeURIComponent(localStorage.getItem('authToken') || ''));
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Gagal');
-    const featureOrder = ['generator','hdfoto','capcutPro','instagramLikes','channelVote','whatsappReact','netflixPremium','cinema'];
-    const names = { generator:'Alight Motion Premium', hdfoto:'HD Foto', capcutPro:'CapCut Pro', instagramLikes:'Suntik Sosmed (Likes / Followers / Likes v2)', channelVote:'Vote Saluran', whatsappReact:'React WhatsApp', netflixPremium:'Netflix Premium', cinema:'Nonton Film' };
+    const featureOrder = ['generator','hdfoto','capcutPro','instagramLikes','channelVote','whatsappReact','netflixPremium','viuPremium','cinema'];
+    const names = { generator:'Alight Motion Premium', hdfoto:'HD Foto', capcutPro:'CapCut Pro', instagramLikes:'Suntik Sosmed (Likes / Followers / Likes v2)', channelVote:'Vote Saluran', whatsappReact:'React WhatsApp', netflixPremium:'Netflix Premium', viuPremium:'VIU Premium', cinema:'Nonton Film' };
     box.innerHTML = featureOrder.map(id => {
       const f = data.features[id] || {enabled:true,vipOnly:false,regularOnly:false};
       const badgeText = !f.enabled ? 'MATI' : (f.regularOnly ? 'AKTIF • USER BIASA' : (f.vipOnly ? 'AKTIF • VIP' : 'AKTIF • SEMUA USER'));
@@ -9941,6 +10067,104 @@ async function fetchNftokenAutoGenerate() {
   return { link, raw: data };
 }
 
+// ====== FITUR VIU PREMIUM (email Gmail + password, generate otomatis) ======
+// Upstream publik: POST { device_id } ke /?action=account.
+// Respons sukses: { success:true, device_id, is_new, account:{ email, password } }
+// Tiap pemanggilan memakai device_id acak baru agar akun yang dikembalikan berbeda-beda.
+const VIU_BASE_URL = process.env.VIU_BASE_URL || 'https://viu.interflazz.my.id';
+const VIU_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const VIU_TIMEOUT = 15000;
+// Batas anti-spam untuk generate berkelanjutan: maksimal 5 akun dalam satu proses,
+// dengan jeda otomatis antar pemanggilan agar layanan upstream tidak menolak request beruntun.
+const VIU_BATCH_MAX = 5;
+// Biaya generate: 1 akun VIU Premium = 20 limit request (1 poin kuota = 10 request, jadi 2 poin kuota).
+const VIU_REQUEST_COST = 20;
+const VIU_QUOTA_UNITS = Math.max(1, Math.ceil(VIU_REQUEST_COST / 10));
+// Batas per akun user: maksimal 5 akun VIU Premium. Setelah jatah 5 habis, otomatis direset
+// setelah 2 hari (dihitung sejak akun ke-5 digenerate). Admin dikecualikan.
+const VIU_USER_MAX = 5;
+const VIU_RESET_MS = 2 * 24 * 60 * 60 * 1000;
+function viuNormalizeUsage(cur, now) {
+  const row = (cur && typeof cur === 'object') ? cur : {};
+  let count = Number(row.count) || 0;
+  let fullAt = Number(row.fullAt) || 0;
+  if (count >= VIU_USER_MAX && !fullAt) fullAt = now; // data lama tanpa waktu: mulai hitung mundur dari sekarang
+  if (count >= VIU_USER_MAX && fullAt && now - fullAt >= VIU_RESET_MS) { count = 0; fullAt = 0; }
+  return { count, fullAt };
+}
+function viuFormatWait(ms) {
+  const m = Math.max(1, Math.ceil(ms / 60000));
+  const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
+  return ((d ? d + ' hari ' : '') + (h ? h + ' jam ' : '') + (!d ? mm + ' menit' : '')).trim();
+}
+// Baca status pemakaian (sekaligus mereset otomatis jika sudah lewat 2 hari).
+async function getViuUsage(username) {
+  const path = 'viuUsage/' + username;
+  const r = await runTransaction(ref(db, path), cur => viuNormalizeUsage(cur, Date.now()), { applyLocally: false });
+  const row = (r && r.snapshot && r.snapshot.val()) || { count: 0, fullAt: 0 };
+  const count = Number(row.count) || 0, fullAt = Number(row.fullAt) || 0;
+  const waitMs = (count >= VIU_USER_MAX && fullAt) ? Math.max(0, fullAt + VIU_RESET_MS - Date.now()) : 0;
+  return { count, fullAt, waitMs };
+}
+function viuLimitMessage(waitMs) {
+  return 'Batas generate VIU Premium tercapai (maksimal ' + VIU_USER_MAX + ' akun). Jatah akan direset otomatis dalam ' + viuFormatWait(waitMs || 0) + '.';
+}
+// Reservasi 1 slot secara atomik; false jika jatah 5 akun sudah habis.
+async function reserveViuSlot(username) {
+  const now = Date.now();
+  const r = await runTransaction(ref(db, 'viuUsage/' + username), cur => {
+    const u = viuNormalizeUsage(cur, now);
+    if (u.count >= VIU_USER_MAX) return; // batalkan
+    const count = u.count + 1;
+    return { count, fullAt: count >= VIU_USER_MAX ? now : 0 };
+  }, { applyLocally: false });
+  return !!(r && r.committed);
+}
+async function releaseViuSlot(username) {
+  try {
+    await runTransaction(ref(db, 'viuUsage/' + username), cur => {
+      const u = viuNormalizeUsage(cur, Date.now());
+      const count = Math.max(0, u.count - 1);
+      return { count, fullAt: count >= VIU_USER_MAX ? u.fullAt : 0 };
+    }, { applyLocally: false });
+  } catch(e) {}
+}
+const VIU_BATCH_DELAY_MS = Number(process.env.VIU_BATCH_DELAY_MS || 1500);
+const VIU_HISTORY_LIMIT = 100;
+function viuRandomDeviceId() { return crypto.randomBytes(16).toString('hex'); }
+async function fetchViuAccount(deviceId) {
+  const usedDeviceId = deviceId || viuRandomDeviceId();
+  const body = Buffer.from(JSON.stringify({ device_id: usedDeviceId }), 'utf8');
+  const resp = await httpRequestBuffer(VIU_BASE_URL + '/?action=account', {
+    method: 'POST',
+    headers: {
+      'User-Agent': VIU_UA,
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'Content-Length': body.length
+    },
+    body,
+    timeout: VIU_TIMEOUT
+  }, 2);
+  const raw = resp.body.toString('utf8');
+  let data = null;
+  try { data = JSON.parse(raw); } catch (e) { data = null; }
+  if (resp.status < 200 || resp.status >= 300) {
+    throw Object.assign(new Error('Layanan VIU Premium sedang bermasalah (HTTP ' + resp.status + '). Coba lagi.'), { isSafe: true, upstreamStatus: resp.status, upstreamRaw: raw.slice(0, 600) });
+  }
+  if (!data || data.success === false) {
+    const msg = data && (data.message || data.error) ? String(data.message || data.error) : 'Layanan VIU Premium belum mengembalikan akun. Coba lagi.';
+    throw Object.assign(new Error(msg), { isSafe: true, upstreamData: data });
+  }
+  const account = (data.account && typeof data.account === 'object') ? data.account : {};
+  const email = String(account.email || data.email || data.gmail || '').trim();
+  const password = String(account.password || data.password || data.pass || '').trim();
+  if (!email || !password) {
+    throw Object.assign(new Error('Respons layanan VIU tidak memuat email dan password. Coba lagi.'), { isSafe: true, upstreamData: data });
+  }
+  return { email, password, deviceId: data.device_id || usedDeviceId, isNew: data.is_new === true, raw: data };
+}
+
 // ====== HITUNGAN STOK AKUN AKTIF UNTUK DITAMPILKAN KE USER ======
 // Angka yang dilihat user bersifat KUMULATIF: hanya BERTAMBAH saat admin menambah stok,
 // dan TIDAK PERNAH turun walau user melakukan generate token.
@@ -10068,6 +10292,8 @@ const API_FEATURE_MAP = {
   '/api/netflix/generate':        { feature: 'Netflix Premium',  type: 'netflix' },
   '/api/netflix/stock':           { feature: 'Netflix Premium',  type: 'netflix' },
   '/api/netflix/history':         { feature: 'Netflix Premium',  type: 'netflix' },
+  '/api/viu/generate':            { feature: 'VIU Premium',      type: 'viu' },
+  '/api/viu/history':             { feature: 'VIU Premium',      type: 'viu' },
   ...Object.fromEntries(KYZZ_TOOLS_ENDPOINTS.map(e => [e.path, { feature: 'Tools', type: 'tools' }]))
 };
 function wrapApiResponse(code, data, res) {
@@ -10623,7 +10849,7 @@ const server = http.createServer(async (req, res) => {
       const user = await getUserFromDb(username);
       if (!user) return banggusJson(res, 401, {success:false,message:'Akun tidak ditemukan.'});
       const cfg = await getBanggusAiSettings();
-      const vip = !!user.isAdmin || (!!user.isVipAccount && Number(userRequestStats(user).remainingRequests) > 0);
+      const vip = !!user.isAdmin || isVipActiveUser(user);
       return banggusJson(res, 200, {success:true, enabled:cfg.enabled || !!user.isAdmin, unlimited:true, vip, isAdmin:!!user.isAdmin, models:cfg.models.filter(m => m.active || user.isAdmin).map(({providerModel,...m})=>({...m, vipOnly:!!m.vipOnly, locked:!!m.vipOnly && !vip}))});
     }
     if (parsedUrl.pathname === '/api/banggus-ai/admin-settings' && req.method === 'GET') {
@@ -10647,7 +10873,7 @@ const server = http.createServer(async (req, res) => {
       const cfg = await getBanggusAiSettings();
       if (!cfg.enabled && !auth.user.isAdmin) return banggusJson(res, 403, {success:false,message:'Banggus AI sedang dinonaktifkan admin.'});
       const user = auth.user;
-      const vip = !!user.isAdmin || (!!user.isVipAccount && Number(userRequestStats(user).remainingRequests) > 0);
+      const vip = !!user.isAdmin || isVipActiveUser(user);
       // Banggus AI tanpa batas pesan untuk semua user. Yang diatur admin hanya model mana yang boleh dipakai user biasa / VIP.
       const modelId = String(body.model || '');
       const model = modelId
@@ -10990,7 +11216,7 @@ const server = http.createServer(async (req, res) => {
         username: cleanUser,
         lastSeen: Date.now(),
         isAdmin: !!userObj.isAdmin,
-        isVip: !!(userObj.isVipAccount && (userObj.activatedEmails ? userObj.activatedEmails.length : 0) < ((userObj.baseQuota || BASE_QUOTA) + (userObj.bonusQuota || 0)))
+        isVip: isVipActiveUser(userObj)
       });
       const onlineUsers = await getOnlineUsersFromDb();
       const now = Date.now();
@@ -11067,7 +11293,7 @@ const server = http.createServer(async (req, res) => {
       let userObj = username ? await getUserFromDb(username) : null;
       const usedQuota = userObj && userObj.activatedEmails ? userObj.activatedEmails.length : 0;
       const totalQuota = userObj ? Number(userObj.baseQuota || BASE_QUOTA) + Number(userObj.bonusQuota || 0) : BASE_QUOTA;
-      const isVipActive = !!(userObj && userObj.isVipAccount && usedQuota < totalQuota);
+      const isVipActive = isVipActiveUser(userObj);
       jsonResponse(res, 200, { success:true, featureId, enabled:feature.enabled, vipOnly:feature.vipOnly, regularOnly:!!feature.regularOnly, isVip:isVipActive, isAdmin:!!(userObj && userObj.isAdmin) });
 
     } else if (parsedUrl.pathname === '/api/admin/feature-access' && req.method === 'GET') {
@@ -11150,6 +11376,87 @@ const server = http.createServer(async (req, res) => {
       const history = snap.exists() ? Object.values(snap.val()).sort((a,b)=>(b.timestamp||0)-(a.timestamp||0)).slice(0,100) : [];
       return jsonResponse(res, 200, { success:true, model: model.key, modelLabel: model.label, history });
 
+    // ====== FITUR VIU PREMIUM: akun email (Gmail) + password, akses diatur admin ======
+    } else if (parsedUrl.pathname === '/api/viu/history' && req.method === 'GET') {
+      const username = String(parsedUrl.searchParams.get('username') || '').toLowerCase();
+      const token = parsedUrl.searchParams.get('token') || '';
+      if (!username || !(await validateSessionToken(username, token))) return jsonResponse(res, 401, { success:false, message:'Sesi tidak valid.' });
+      const snap = await get(child(ref(db), 'viuHistory/' + username));
+      const history = snap.exists() ? Object.values(snap.val()).sort((a,b)=>(b.timestamp||0)-(a.timestamp||0)).slice(0, VIU_HISTORY_LIMIT) : [];
+      return jsonResponse(res, 200, { success:true, history });
+
+    } else if (parsedUrl.pathname === '/api/viu/generate' && req.method === 'POST') {
+      let payload;
+      try { payload = JSON.parse(await readBody(req) || '{}'); }
+      catch(e) { return jsonResponse(res, 400, { success:false, message:'Format request tidak valid.' }); }
+      const username = String(payload.username || '').toLowerCase();
+      if (!username || !(await validateSessionToken(username, payload.token || ''))) return jsonResponse(res, 401, { success:false, message:'Sesi tidak valid.' });
+      if (currentServerStatus !== 'online' && !(await isAdminUsername(username))) return jsonResponse(res, 503, { success:false, message:'Server offline!' });
+      const requestedCount = Math.max(1, Math.min(VIU_BATCH_MAX, parseInt(payload.count, 10) || 1));
+      const viuIsAdmin = await isAdminUsername(username);
+      if (!viuIsAdmin) {
+        const usage = await getViuUsage(username);
+        if (usage.count >= VIU_USER_MAX) return jsonResponse(res, 403, { success:false, message: viuLimitMessage(usage.waitMs) });
+      }
+      const accounts = [];
+      let lastError = null;
+      let partialNote = null;
+      for (let i = 0; i < requestedCount; i++) {
+        let slotReserved = false;
+        if (!viuIsAdmin) {
+          slotReserved = await reserveViuSlot(username);
+          if (!slotReserved) {
+            const m = viuLimitMessage((await getViuUsage(username)).waitMs);
+            if (accounts.length) { partialNote = m; break; }
+            return jsonResponse(res, 403, { success:false, message:m });
+          }
+        }
+        // Satu akun = VIU_REQUEST_COST (20) limit request = VIU_QUOTA_UNITS poin kuota.
+        const quotas = [];
+        let quotaErr = null;
+        for (let q = 0; q < VIU_QUOTA_UNITS; q++) {
+          try { quotas.push(await consumeFeatureQuota(username, 'viuPremium')); }
+          catch(e) { quotaErr = e; break; }
+        }
+        if (quotaErr) {
+          // Kuota tidak cukup untuk 1 akun penuh: kembalikan potongan parsial.
+          for (const qt of quotas) { try { await refillQuotaIfNeeded(username, qt.quotaEntry); } catch(e) {} }
+          if (slotReserved) await releaseViuSlot(username);
+          const msg = /limit request habis/i.test(quotaErr.message)
+            ? 'Limit request tidak cukup. Generate 1 akun VIU Premium membutuhkan ' + VIU_REQUEST_COST + ' limit request.'
+            : quotaErr.message;
+          if (accounts.length) { partialNote = msg; break; }
+          return jsonResponse(res, quotaErr.statusCode || 500, { success:false, message:msg });
+        }
+        try {
+          const acc = await fetchViuAccount(viuRandomDeviceId());
+          const historyId = 'viu_' + crypto.randomBytes(12).toString('hex');
+          const entry = {
+            id: historyId, username,
+            email: acc.email, password: acc.password,
+            deviceId: acc.deviceId, isNew: acc.isNew,
+            timestamp: Date.now(), status: 'generated'
+          };
+          await set(ref(db, 'viuHistory/' + username + '/' + historyId), entry);
+          accounts.push({ id: historyId, email: acc.email, password: acc.password, deviceId: acc.deviceId, isNew: acc.isNew, timestamp: entry.timestamp });
+        } catch (upErr) {
+          for (const qt of quotas) { try { await refillQuotaIfNeeded(username, qt.quotaEntry); } catch(e) {} }
+          if (slotReserved) await releaseViuSlot(username);
+          lastError = publicErr(upErr, 'Gagal mengambil akun VIU Premium. Coba lagi.');
+          break;
+        }
+        if (i < requestedCount - 1) await new Promise(resolve => setTimeout(resolve, VIU_BATCH_DELAY_MS));
+      }
+      const u = await getUserFromDb(username);
+      const used = u && u.activatedEmails ? u.activatedEmails.length : 0;
+      const total = u ? Number(u.baseQuota || BASE_QUOTA) + Number(u.bonusQuota || 0) : 0;
+      const quotaInfo = { usedQuota: used, totalQuota: total, remainingRequests: Math.max(0, (total - used) * 10) };
+      if (!accounts.length) {
+        return jsonResponse(res, 502, { success:false, message: lastError || 'Tidak ada akun VIU Premium yang berhasil diambil.', quotaInfo });
+      }
+      const message = accounts.length + ' akun VIU Premium berhasil digenerate.' + (partialNote ? ' Sebagian gagal: ' + partialNote : (lastError ? ' Sebagian gagal: ' + lastError : ''));
+      return jsonResponse(res, 200, { success:true, message, count: accounts.length, requestedCount, accounts, quotaInfo });
+
     // ====== FITUR NONTON FILM: tanpa potongan limit request, akses diatur admin ======
     } else if (parsedUrl.pathname === '/api/cinema/access' && req.method === 'GET') {
       const username = String(parsedUrl.searchParams.get('username') || '').toLowerCase();
@@ -11161,7 +11468,7 @@ const server = http.createServer(async (req, res) => {
       const feature = access.cinema || { enabled:true, vipOnly:false, regularOnly:false };
       const usedQuota = userObj.activatedEmails ? userObj.activatedEmails.length : 0;
       const totalQuota = Number(userObj.baseQuota || BASE_QUOTA) + Number(userObj.bonusQuota || 0);
-      const isVipActive = !!(userObj.isVipAccount && usedQuota < totalQuota);
+      const isVipActive = isVipActiveUser(userObj);
       jsonResponse(res, 200, { success:true, featureId:'cinema', enabled:!!feature.enabled, vipOnly:!!feature.vipOnly, regularOnly:!!feature.regularOnly, isVip:isVipActive, isAdmin:!!userObj.isAdmin, unlocked:cinemaUnlockedKeys(userObj), remainingRequest:Math.max(0, totalQuota - usedQuota) * 10 });
 
     } else if (parsedUrl.pathname === '/api/cinema/trending' && req.method === 'GET') {
@@ -12051,7 +12358,7 @@ const server = http.createServer(async (req, res) => {
       if (!userObj) return jsonResponse(res, 404, { success: false, message: 'User tidak ditemukan' });
       const usedQuota = userObj.activatedEmails ? userObj.activatedEmails.length : 0;
       const totalQuota = (userObj.baseQuota || BASE_QUOTA) + (userObj.bonusQuota || 0);
-      const isVipActive = !!(userObj.isVipAccount && usedQuota < totalQuota);
+      const isVipActive = isVipActiveUser(userObj);
       jsonResponse(res, 200, { success: true, activatedEmails: userObj.activatedEmails || [], usedQuota, bonusQuota: userObj.bonusQuota || 0, totalQuota, lastResetTime: 0, nextResetTime: 0, isVip: isVipActive, isAdmin: !!userObj.isAdmin, resetJustNow: false });
 
     } else if (parsedUrl.pathname === '/api/user/change-password' && req.method === 'POST') {
@@ -12087,7 +12394,7 @@ const server = http.createServer(async (req, res) => {
       const now = Date.now();
       const usedCount = userObj.activatedEmails ? userObj.activatedEmails.length : 0;
       const totalCount = Number(userObj.baseQuota || BASE_QUOTA) + Number(userObj.bonusQuota || 0);
-      const isVipActive = !!(userObj.isVipAccount && usedCount < totalCount);
+      const isVipActive = isVipActiveUser(userObj);
       const msgId = 'msg_' + now + '_' + Math.random().toString(36).substring(2, 8);
       const msgData = { username: cleanUser, message: trimmedMsg, timestamp: now, isAdmin: !!userObj.isAdmin, isVip: !!isVipActive, avatar: userObj.avatar || '' };
       // Balas pesan (reply) seperti WhatsApp: simpan cuplikan pesan asli.
@@ -12317,7 +12624,7 @@ const server = http.createServer(async (req, res) => {
       const now = Date.now();
       const twentyFourHours = 24 * 60 * 60 * 1000;
       const userList = Object.entries(allUsers).map(([uname, udata]) => {
-        const isVip = !!(udata.isVipAccount && (udata.activatedEmails ? udata.activatedEmails.length : 0) < ((udata.baseQuota || BASE_QUOTA) + (udata.bonusQuota || 0)));
+        const isVip = isVipActiveUser(udata);
         const usedQuota = udata.activatedEmails ? udata.activatedEmails.length : 0;
         const bonusQuota = udata.bonusQuota || 0;
         const s = userRequestStats(udata);
@@ -12515,7 +12822,7 @@ const server = http.createServer(async (req, res) => {
       redeemObj.claimedUsers.push(cleanUser);
       await saveUserToDb(cleanUser, userObj);
       await saveRedeemToDb(code, redeemObj);
-      jsonResponse(res, 200, { success: true, message: 'Berhasil! +' + (rewardQuota * 10) + ' request bonus.', usedQuota: userObj.activatedEmails ? userObj.activatedEmails.length : 0, bonusQuota: userObj.bonusQuota, totalQuota: (userObj.baseQuota || BASE_QUOTA) + userObj.bonusQuota, isVip: !!(userObj.isVipAccount && (userObj.activatedEmails ? userObj.activatedEmails.length : 0) < ((userObj.baseQuota || BASE_QUOTA) + (userObj.bonusQuota || 0))), isAdmin: userObj.isAdmin });
+      jsonResponse(res, 200, { success: true, message: 'Berhasil! +' + (rewardQuota * 10) + ' request bonus.', usedQuota: userObj.activatedEmails ? userObj.activatedEmails.length : 0, bonusQuota: userObj.bonusQuota, totalQuota: (userObj.baseQuota || BASE_QUOTA) + userObj.bonusQuota, isVip: isVipActiveUser(userObj), isAdmin: userObj.isAdmin });
 
     } else if (parsedUrl.pathname === '/api/auth/session' && req.method === 'POST') {
       const body = await readBody(req);
@@ -12534,7 +12841,7 @@ const server = http.createServer(async (req, res) => {
       const now = Date.now();
       const usedCount = existingUser.activatedEmails ? existingUser.activatedEmails.length : 0;
       const totalCount = (existingUser.baseQuota || BASE_QUOTA) + (existingUser.bonusQuota || 0);
-      const isVipActive = !!(existingUser.isVipAccount && usedCount < totalCount);
+      const isVipActive = isVipActiveUser(existingUser);
       const sessionApiKey = await ensureUserApiKeySafe(cleanUser, existingUser); // hanya diberikan setelah sesi tervalidasi
       jsonResponse(res, 200, { success: true, apiKey: sessionApiKey, username: cleanUser, isAdmin: existingUser.isAdmin, usedQuota: usedCount, bonusQuota: existingUser.bonusQuota || 0, totalQuota: (existingUser.baseQuota || BASE_QUOTA) + (existingUser.bonusQuota || 0), isVip: isVipActive, vipUntil: existingUser.vipUntil || 0, avatar: existingUser.avatar || '', referralCode: existingUser.referralCode || '', referralUsed: !!existingUser.referralUsed, serverStatus: currentServerStatus });
 
@@ -12600,7 +12907,7 @@ const server = http.createServer(async (req, res) => {
           const now = Date.now();
           const usedCount = existingUser.activatedEmails ? existingUser.activatedEmails.length : 0;
           const totalCount = (existingUser.baseQuota || BASE_QUOTA) + (existingUser.bonusQuota || 0);
-          const isVipActive = !!(existingUser.isVipAccount && usedCount < totalCount);
+          const isVipActive = isVipActiveUser(existingUser);
           const fakeAuthToken = adminToken || await createSessionToken(cleanUser);
           const loginApiKey = await ensureUserApiKeySafe(cleanUser); // akun lama otomatis dibuatkan key saat login
           return jsonResponse(res, 200, { success: true, message: 'Login berhasil!', apiKey: loginApiKey, username: cleanUser, isAdmin: existingUser.isAdmin, usedQuota: usedCount, bonusQuota: existingUser.bonusQuota || 0, totalQuota: (existingUser.baseQuota || BASE_QUOTA) + (existingUser.bonusQuota || 0), isVip: isVipActive, vipUntil: existingUser.vipUntil || 0, avatar: existingUser.avatar || '', referralCode: existingUser.referralCode || await ensureUserReferralCode(cleanUser, existingUser), referralUsed: !!existingUser.referralUsed, serverStatus: currentServerStatus, token: fakeAuthToken });
@@ -12686,6 +12993,7 @@ server.listen(PORT, () => {
   console.log('║  HD Foto Generator (Sebelum/Sesudah)                         ║');
   console.log('║  CapCut Pro + kontrol akses VIP                              ║');
   console.log('║  Vote Saluran (maks 10 vote/proses; limit tetap terpakai)    ║');
+  console.log('║  VIU Premium Generator (Gmail + password, maks 5/batch)     ║');
   console.log('║  VIP Shop & Transaksi                                        ║');
   console.log('║  Bayar QR Otomatis + Aktivasi VIP Otomatis                   ║');
   console.log('║  Chat Global & Orderan                                       ║');
