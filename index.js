@@ -5383,8 +5383,19 @@ const htmlTemplate = `<!DOCTYPE html>
           <select id="netflix-model" class="inp" onchange="onNetflixModelChange()">
             <option value="v1">Netflix Model V1</option>
             <option value="v2">Netflix Model V2</option>
+            <option value="v3">Netflix Model V3</option>
           </select>
         </div>
+        <div id="netflix-recommendation" class="hide" style="margin-top:10px;padding:11px 12px;border:1px solid rgba(229,9,20,.25);border-radius:10px;background:linear-gradient(160deg,rgba(229,9,20,.07),var(--bg-0));font-size:11px;line-height:1.55;color:var(--text-2);">
+          <div style="font-size:11px;font-weight:800;color:#ff6670;margin-bottom:6px;">💡 Rekomendasi Penggunaan</div>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <div>• Salin link token, lalu buka di browser atau aplikasi Netflix sebelum kedaluwarsa.</div>
+            <div>• Gunakan jaringan/WiFi stabil; satu token sebaiknya tidak dibagikan ke orang lain.</div>
+            <div id="netflix-recommend-v1">• Model V1 memakai link stok admin; tekan Generate selama stok tersedia.</div>
+            <div id="netflix-recommend-v3" class="hide">• Model V3 dibuat otomatis tanpa stok admin dan dibatasi maksimal <b>10 generate</b> per user; pakai seperlunya.</div>
+          </div>
+        </div>
+        <div id="netflix-v3-usage" class="hide" style="margin-top:8px;font-size:10.5px;color:var(--text-2);"></div>
         <button id="btn-netflix-generate" onclick="handleNetflixGenerate()" class="btn" style="width:100%;margin-top:12px;background:linear-gradient(135deg,#e50914,#9f0712);color:#fff;">Generate Netflix Model V1</button>
         <div id="netflix-loading" class="hide" style="font-size:11px;color:var(--text-2);text-align:center;padding:10px;">Mengambil token secara acak...</div>
         <div id="netflix-result" class="hide" style="margin-top:10px;"></div>
@@ -5549,6 +5560,10 @@ const htmlTemplate = `<!DOCTYPE html>
       <div style="padding:11px;background:linear-gradient(135deg,rgba(59,125,230,.12),var(--bg-0));border:1px solid rgba(59,125,230,.35);border-radius:9px;">
         <div class="section-head" style="color:var(--accent-text,#60a5fa);margin-top:0;">Model V2 • Auto Generator (tanpa stok)</div>
         <div style="font-size:10.5px;color:var(--text-2);margin-top:6px;line-height:1.55;">Model V2 mengambil link token otomatis dari layanan generator setiap user menekan tombol Generate. <b>Admin tidak perlu memasukkan stok V2</b>; ketersediaan link bergantung pada layanan generator. Riwayat pemakaian Model V2 tetap tercatat terpisah.</div>
+      </div>
+      <div style="padding:11px;background:linear-gradient(135deg,rgba(16,185,129,.12),var(--bg-0));border:1px solid rgba(16,185,129,.35);border-radius:9px;">
+        <div class="section-head" style="color:#34d399;margin-top:0;">Model V3 • Auto Generator (tanpa stok, maks 10x/user)</div>
+        <div style="font-size:10.5px;color:var(--text-2);margin-top:6px;line-height:1.55;">Model V3 mengambil token otomatis dari API setiap user menekan tombol Generate. <b>Admin tidak perlu memasukkan stok V3</b>; ketersediaan token bergantung pada layanan API. Setiap user biasa dibatasi maksimal <b>10 generate</b>; admin panel tanpa batas. Riwayat pemakaian Model V3 tercatat terpisah.</div>
       </div>
       <div>
         <div class="section-head" style="color:var(--warn);">Status Server</div>
@@ -6770,10 +6785,11 @@ async function handleWhatsAppProxyCheck() {
   } finally { clearTimeout(killer); btn.disabled = false; btn.textContent = 'Cek Proxy Aktif'; }
 }
 
-// ====== NETFLIX PREMIUM TOKEN POOL (MODEL V1 / V2) ======
+// ====== NETFLIX PREMIUM TOKEN POOL (MODEL V1 / V2 / V3) ======
 const NETFLIX_MODEL_META = {
   v1: { label: 'Netflix Model V1', short: 'Model V1' },
-  v2: { label: 'Netflix Model V2', short: 'Model V2' }
+  v2: { label: 'Netflix Model V2', short: 'Model V2' },
+  v3: { label: 'Netflix Model V3', short: 'Model V3' }
 };
 function netflixAuthPayload() { return { username: loggedInUsername, token: localStorage.getItem('authToken') || '' }; }
 function currentNetflixModel() {
@@ -6781,7 +6797,18 @@ function currentNetflixModel() {
   return (sel && NETFLIX_MODEL_META[sel.value]) ? sel.value : 'v1';
 }
 function netflixModelMeta(key) { return NETFLIX_MODEL_META[key || currentNetflixModel()] || NETFLIX_MODEL_META.v1; }
+// Bacaan rekomendasi hanya tampil di Model V1 dan Model V3; Model V2 tidak menampilkannya.
+function updateNetflixRecommendation() {
+  const model = currentNetflixModel();
+  const box = document.getElementById('netflix-recommendation');
+  if (box) box.classList.toggle('hide', !(model === 'v1' || model === 'v3'));
+  const rowV1 = document.getElementById('netflix-recommend-v1');
+  const rowV3 = document.getElementById('netflix-recommend-v3');
+  if (rowV1) rowV1.classList.toggle('hide', model !== 'v1');
+  if (rowV3) rowV3.classList.toggle('hide', model !== 'v3');
+}
 function onNetflixModelChange() {
+  updateNetflixRecommendation();
   loadNetflixAccess();
   loadNetflixStock();
   loadNetflixHistory();
@@ -6790,11 +6817,13 @@ async function loadNetflixAccess() {
   const label = document.getElementById('netflix-access-text');
   const btn = document.getElementById('btn-netflix-generate');
   if (!label || !btn || !loggedInUsername) return;
-  const meta = netflixModelMeta(currentNetflixModel());
+  const curModel = currentNetflixModel();
+  const meta = netflixModelMeta(curModel);
   const stockLabel = document.getElementById('netflix-stock-label');
   const historyBadge = document.getElementById('netflix-history-model');
-  if (stockLabel) stockLabel.textContent = (currentNetflixModel() === 'v2') ? 'Mode otomatis • tanpa stok admin' : 'Stok ' + meta.short;
+  if (stockLabel) stockLabel.textContent = (curModel === 'v2') ? 'Mode otomatis • tanpa stok admin' : (curModel === 'v3' ? 'Mode otomatis • tanpa stok admin • maks 10x/user' : 'Stok ' + meta.short);
   if (historyBadge) historyBadge.textContent = meta.short;
+  updateNetflixRecommendation();
   try {
     const r = await fetch('/api/feature-access?feature=netflixPremium&username=' + encodeURIComponent(loggedInUsername));
     const d = await r.json(); if (!d.success) throw new Error(d.message || 'Gagal memuat akses');
@@ -6802,21 +6831,50 @@ async function loadNetflixAccess() {
     btn.disabled = (!d.enabled && !isAdminUser) || (d.vipOnly && !d.isVip && !isAdminUser);
     if (!d.enabled && !isAdminUser) btn.textContent = 'Fitur dinonaktifkan';
     else if (d.vipOnly && !d.isVip && !isAdminUser) btn.textContent = 'Khusus VIP';
-    else btn.textContent = 'Generate ' + meta.label + (currentNetflixModel() === 'v2' ? ' • Otomatis' : '');
+    else btn.textContent = 'Generate ' + meta.label + (curModel === 'v2' ? ' • Otomatis' : (curModel === 'v3' ? ' • Otomatis • Maks 10x' : ''));
   } catch (e) { label.textContent = 'Gagal memuat akses fitur'; }
   loadNetflixStock();
 }
 // ====== STOK AKUN AKTIF NETFLIX (DIBACA SEMUA USER, REAL-TIME) ======
 let netflixStockTimer = null;
 function formatIdNumber(n) { return String(Math.max(0, Number(n) || 0)).replace(/\\B(?=(\\d{3})+(?!\\d))/g, '.'); }
+function renderNetflixV3Usage(usage) {
+  const el = document.getElementById('netflix-stock-count');
+  const box = document.getElementById('netflix-v3-usage');
+  if (!usage) return;
+  if (usage.admin) {
+    if (el) el.textContent = 'unlimited';
+    if (box) { box.classList.remove('hide'); box.textContent = 'Mode admin • tanpa batas generate Model V3.'; }
+    return;
+  }
+  if (el) {
+    el.textContent = usage.remaining + '/' + usage.max;
+    if (el.parentElement) el.parentElement.style.color = usage.remaining > 0 ? 'var(--ok)' : 'var(--err)';
+  }
+  if (box) {
+    box.classList.remove('hide');
+    box.textContent = 'Jatah Model V3: ' + usage.count + ' terpakai • sisa ' + usage.remaining + ' dari ' + usage.max + ' generate.';
+  }
+}
 async function loadNetflixStock() {
   const el = document.getElementById('netflix-stock-count');
   if (!el || !loggedInUsername) return;
   const model = currentNetflixModel();
+  const v3box = document.getElementById('netflix-v3-usage');
+  if (v3box && model !== 'v3') v3box.classList.add('hide');
   if (model === 'v2') {
     // Model V2 tidak punya stok admin: tampilkan status auto, tidak perlu fetch stok.
     el.textContent = 'auto';
     el.parentElement.style.color = 'var(--info, #3b82f6)';
+    return;
+  }
+  if (model === 'v3') {
+    // Model V3 juga tanpa stok admin; tampilkan sisa jatah 10 generate (bukan jumlah stok).
+    try {
+      const r = await fetch('/api/netflix/stock?username=' + encodeURIComponent(loggedInUsername) + '&token=' + encodeURIComponent(localStorage.getItem('authToken') || '') + '&model=v3');
+      const d = await r.json(); if (!d.success) throw new Error(d.message || 'Gagal memuat jatah');
+      renderNetflixV3Usage(d.v3Usage);
+    } catch(e) { el.textContent = '-'; el.parentElement.style.color = 'var(--text-2)'; }
     return;
   }
   try {
@@ -6876,8 +6934,8 @@ async function handleNetflixGenerate() {
     const d=await r.json(); if (!d.success) { const er = new Error(d.message || 'Generate gagal'); er.apiData = d; throw er; }
     const doneMeta = netflixModelMeta(d.model || modelKey);
     result.innerHTML='<div style="padding:12px;border:1px solid rgba(34,197,94,.35);border-radius:10px;background:var(--ok-soft);"><div style="font-size:11px;font-weight:800;color:var(--ok);">Token '+escapeHtml(doneMeta.label)+' berhasil diberikan</div><div class="mono" style="font-size:11px;word-break:break-all;margin-top:8px;">'+escapeHtml(d.link)+'</div><div style="display:flex;gap:7px;margin-top:10px;"><button class="btn btn-sm" data-link="'+escapeHtml(d.link).replace(/"/g,'&quot;')+'" onclick="copyNetflixLink(this.dataset.link)">Salin Link</button><a class="btn btn-ghost btn-sm" href="'+escapeHtml(d.link)+'" target="_blank" rel="noopener noreferrer" style="text-decoration:none;display:inline-flex;align-items:center;">Buka Link ↗</a></div></div>';
-    result.insertAdjacentHTML('beforeend', apiRespBlockHtml(d, doneMeta.label, 'netflix')); result.classList.remove('hide'); if (d.quotaInfo) updateQuotaDisplay(d.quotaInfo); showToast(doneMeta.label + ' berhasil di-generate','success'); await loadNetflixHistory();
-  } catch(e) { showApiResp(result, e.apiData || apiFailObj(e.message || 'Generate gagal'), meta.label, 'netflix'); showToast(e.message || 'Generate gagal','error'); }
+    result.insertAdjacentHTML('beforeend', apiRespBlockHtml(d, doneMeta.label, 'netflix')); result.classList.remove('hide'); if (d.quotaInfo) updateQuotaDisplay(d.quotaInfo); if (d.v3Usage) renderNetflixV3Usage(d.v3Usage); showToast(doneMeta.label + ' berhasil di-generate','success'); await loadNetflixHistory();
+  } catch(e) { if (e.apiData && e.apiData.v3Usage) renderNetflixV3Usage(e.apiData.v3Usage); showApiResp(result, e.apiData || apiFailObj(e.message || 'Generate gagal'), meta.label, 'netflix'); showToast(e.message || 'Generate gagal','error'); }
   finally { loading.classList.add('hide'); await loadNetflixAccess(); }
 }
 async function adminLoadNetflixStock() {
@@ -11125,10 +11183,12 @@ function isValidStoredTokenLink(link) {
 // ====== MODEL NETFLIX PREMIUM ======
 // V1 = stok link manual dari admin (netflixTokens).
 // V2 = auto-generate dari layanan eksternal (tanpa stok admin); riwayat tetap dipisah.
-// Keduanya memakai LIMIT KUOTA YANG SAMA (consumeFeatureQuota 'netflixPremium').
+// V3 = auto-generate dari API vamx (tanpa stok admin) DIBATASI 10 generate per user; riwayat terpisah.
+// V1 & V2 memakai LIMIT KUOTA umum (consumeFeatureQuota 'netflixPremium'); V3 memakai jatah khusus 10x.
 const NETFLIX_MODELS = {
   v1: { label: 'Netflix Model V1', short: 'Model V1', poolNode: 'netflixTokens',    historyRoot: 'netflixHistory',    statsNode: 'netflixStats' },
-  v2: { label: 'Netflix Model V2', short: 'Model V2', poolNode: 'netflixTokensV2', historyRoot: 'netflixHistoryV2', statsNode: 'netflixStatsV2' }
+  v2: { label: 'Netflix Model V2', short: 'Model V2', poolNode: 'netflixTokensV2', historyRoot: 'netflixHistoryV2', statsNode: 'netflixStatsV2' },
+  v3: { label: 'Netflix Model V3', short: 'Model V3', poolNode: 'netflixTokensV3', historyRoot: 'netflixHistoryV3', statsNode: 'netflixStatsV3' }
 };
 function resolveNetflixModel(input) {
   const key = String(input || 'v1').toLowerCase();
@@ -11178,6 +11238,89 @@ async function fetchNftokenAutoGenerate() {
   const link = extractNftokenLink(data);
   if (!link) throw Object.assign(new Error('Link token tidak ditemukan di respons generator. Coba lagi.'), { isSafe: true, upstreamData: data });
   return { link, raw: data };
+}
+
+// ====== UPSTREAM MODEL V3: API vamxapi (POST header x-api-key, body {"cookie":""}) ======
+// Model V3 otomatis, TANPA stok admin (sama seperti V2), dan dibatasi 10 generate per user.
+// Respons sukses: { status:true, result:{ token, links:{ pc, android, androidIntent, tv }, mode, generatedAt } }
+const VAMX_NF_BASE_URL = process.env.VAMX_NF_BASE_URL || 'https://vamxapi.my.id';
+const VAMX_NF_API_KEY = process.env.VAMX_NF_API_KEY || 'vamx_live_8d9dcd35656bfacec9ac5a69762b9428';
+const VAMX_NF_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const VAMX_NF_TIMEOUT = 20000;
+// Batas khusus Model V3: maksimal 10 token per user. Admin panel tidak dibatasi (mengikuti kebijakan fitur lain).
+const NETFLIX_V3_USER_MAX = 10;
+function extractVamxNetflixLink(data) {
+  const result = data && typeof data.result === 'object' && data.result ? data.result : {};
+  const links = typeof result.links === 'object' && result.links ? result.links : {};
+  return String(links.pc || links.android || links.tv || result.url || result.tokenUrl || '').trim();
+}
+async function fetchVamxNetflixToken() {
+  const body = Buffer.from(JSON.stringify({ cookie: '' }), 'utf8');
+  const resp = await httpRequestBuffer(VAMX_NF_BASE_URL + '/api/v1/tools/netflix-token', {
+    method: 'POST',
+    headers: {
+      'x-api-key': VAMX_NF_API_KEY,
+      'User-Agent': VAMX_NF_UA,
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'Content-Length': body.length
+    },
+    body,
+    timeout: VAMX_NF_TIMEOUT
+  }, 2);
+  const raw = resp.body.toString('utf8');
+  let data = null;
+  try { data = JSON.parse(raw); } catch (e) { data = null; }
+  if (resp.status < 200 || resp.status >= 300) {
+    const msg = data && (data.message || data.error || data.code) ? String(data.message || data.error || data.code) : 'Layanan Netflix Model V3 sedang bermasalah.';
+    throw Object.assign(new Error(msg), { isSafe: true, upstreamStatus: resp.status, upstreamRaw: raw.slice(0, 800) });
+  }
+  const okFlag = data ? (data.status === true || data.success === true) : false;
+  if (!data || okFlag === false) {
+    const msg = data && (data.message || data.error || data.code) ? String(data.message || data.error || data.code) : 'Generator Model V3 belum mengembalikan token. Coba lagi sebentar.';
+    throw Object.assign(new Error(msg), { isSafe: true, upstreamData: data });
+  }
+  const link = extractVamxNetflixLink(data);
+  if (!link || !/^https?:\/\//i.test(link)) throw Object.assign(new Error('Link token tidak ditemukan di respons Model V3. Coba lagi.'), { isSafe: true, upstreamData: data });
+  const result = (data && typeof data.result === 'object' && data.result) ? data.result : {};
+  return {
+    link,
+    token: String(result.token || ''),
+    links: (typeof result.links === 'object' && result.links) ? result.links : {},
+    mode: result.mode || null,
+    generatedAt: result.generatedAt || null,
+    raw: data
+  };
+}
+
+// ====== JATAH KHUSUS MODEL V3: 10 generate per user (tanpa reset otomatis) ======
+// Disimpan terpisah dari limit request umum; hanya dipakai oleh Model V3.
+async function getNetflixV3Usage(username) {
+  const snap = await get(child(ref(db), 'netflixV3Usage/' + String(username || '').toLowerCase()));
+  const row = snap.exists() && snap.val() ? snap.val() : {};
+  const count = Math.max(0, Number(row.count) || 0);
+  return { count, max: NETFLIX_V3_USER_MAX, remaining: Math.max(0, NETFLIX_V3_USER_MAX - count) };
+}
+async function reserveNetflixV3Slot(username) {
+  const r = await runTransaction(ref(db, 'netflixV3Usage/' + String(username || '').toLowerCase()), cur => {
+    const row = cur && typeof cur === 'object' ? cur : {};
+    const count = Math.max(0, Number(row.count) || 0);
+    if (count >= NETFLIX_V3_USER_MAX) return; // batalkan transaksi
+    return { count: count + 1, fullAt: count + 1 >= NETFLIX_V3_USER_MAX ? Date.now() : (row.fullAt || 0) };
+  }, { applyLocally: false });
+  return !!(r && r.committed);
+}
+async function releaseNetflixV3Slot(username) {
+  try {
+    await runTransaction(ref(db, 'netflixV3Usage/' + String(username || '').toLowerCase()), cur => {
+      const row = cur && typeof cur === 'object' ? cur : {};
+      const count = Math.max(0, (Number(row.count) || 0) - 1);
+      return { count, fullAt: count >= NETFLIX_V3_USER_MAX ? (row.fullAt || 0) : 0 };
+    }, { applyLocally: false });
+  } catch (e) {}
+}
+function netflixV3LimitMessage() {
+  return 'Batas generate Netflix Model V3 tercapai (maksimal ' + NETFLIX_V3_USER_MAX + ' token per user).';
 }
 
 // ====== FITUR VIU PREMIUM (email Gmail + password, generate otomatis) ======
@@ -12479,13 +12622,19 @@ const server = http.createServer(async (req, res) => {
     } else if (parsedUrl.pathname === '/api/netflix/stock' && req.method === 'GET') {
       // Stok akun aktif Netflix: boleh dibaca SEMUA user (tanpa perlu admin).
       // Klien memanggil endpoint ini secara berkala sehingga stok yang baru diisi admin langsung tampil.
-      // ?model=v1|v2 memilih kolam stok; default v1.
+      // ?model=v1|v2|v3 memilih kolam stok (v1) atau mode auto (v2/v3); default v1.
       const username = String(parsedUrl.searchParams.get('username') || '').toLowerCase();
       const token = parsedUrl.searchParams.get('token') || '';
       if (!username || !(await validateSessionToken(username, token))) return jsonResponse(res, 401, { success:false, message:'Sesi tidak valid.' });
       const model = resolveNetflixModel(parsedUrl.searchParams.get('model')) || resolveNetflixModel('v1');
-      if (model.key === 'v2') {
-        // Model V2 tidak memakai stok admin: anggap tersedia selama generator bisa dihubungi.
+      if (model.key === 'v2' || model.key === 'v3') {
+        // Model V2 & V3 tidak memakai stok admin: anggap tersedia selama generator bisa dihubungi.
+        // Model V3 ditambah jatah khusus (10 generate/user); admin tanpa batas.
+        if (model.key === 'v3') {
+          const v3Admin = await isAdminUsername(username);
+          const v3Usage = v3Admin ? { count: 0, max: NETFLIX_V3_USER_MAX, remaining: -1, admin: true } : await getNetflixV3Usage(username);
+          return jsonResponse(res, 200, { success:true, model: model.key, modelLabel: model.label, auto:true, available: 1, used: 0, total: 0, v3Usage });
+        }
         return jsonResponse(res, 200, { success:true, model: model.key, modelLabel: model.label, auto:true, available: 1, used: 0, total: 0 });
       }
       const snap = await get(child(ref(db), model.poolNode));
@@ -12715,6 +12864,43 @@ const server = http.createServer(async (req, res) => {
       if (!username || !(await validateSessionToken(username, payload.token || ''))) return jsonResponse(res,401,{success:false,message:'Sesi tidak valid.'});
       const model = resolveNetflixModel(payload.model) || resolveNetflixModel('v1');
       if (currentServerStatus !== 'online' && !(await isAdminUsername(username))) return jsonResponse(res,503,{success:false,message:'Server offline!'});
+      if (model.key === 'v3') {
+        // Model V3: auto dari API vamx, TANPA stok admin (seperti V2), dibatasi 10 generate per user.
+        // Tidak memotong limit request umum; batasnya khusus jatah V3. Admin panel tanpa batas.
+        const v3User = await getUserFromDb(username);
+        const v3IsAdmin = !!(v3User && v3User.isAdmin);
+        const v3Access = await getFeatureAccessFromDb();
+        const v3Feature = v3Access.netflixPremium || { enabled: true, vipOnly: false };
+        if (!v3Feature.enabled && !v3IsAdmin) return jsonResponse(res,403,{success:false,message:'Fitur Netflix Premium sedang dinonaktifkan admin.'});
+        if (v3Feature.vipOnly && !v3IsAdmin && !isVipActiveUser(v3User)) return jsonResponse(res,403,{success:false,message:'Fitur Netflix Premium khusus user VIP.'});
+        let slotReserved = false;
+        if (!v3IsAdmin) {
+          slotReserved = await reserveNetflixV3Slot(username);
+          if (!slotReserved) {
+            const v3Usage = await getNetflixV3Usage(username);
+            return jsonResponse(res,403,{success:false,message: netflixV3LimitMessage(), v3Usage});
+          }
+        }
+        try {
+          let upstream;
+          try { upstream = await fetchVamxNetflixToken(); }
+          catch (upErr) {
+            if (slotReserved) await releaseNetflixV3Slot(username);
+            console.error('[NETFLIX V3] upstream error:', upErr && upErr.message);
+            const v3Usage = v3IsAdmin ? { count:0, max:NETFLIX_V3_USER_MAX, remaining:-1, admin:true } : await getNetflixV3Usage(username);
+            return jsonResponse(res,502,{success:false,message: publicErr(upErr,'Generator Netflix Model V3 sedang bermasalah, coba lagi.'), upstreamStatus: upErr && upErr.upstreamStatus, v3Usage});
+          }
+          const historyId = 'nf_v3_' + crypto.randomBytes(12).toString('hex');
+          const entry = { id: historyId, username, link: upstream.link, token: upstream.token, links: upstream.links, timestamp: Date.now(), status:'generated', plan:'Premium', model:'v3', modelLabel: model.label, modelShort: model.short, upstream:true, mode: upstream.mode, generatedAt: upstream.generatedAt };
+          await set(ref(db, model.historyRoot + '/' + username + '/' + historyId), entry);
+          const v3Usage = v3IsAdmin ? { count:0, max:NETFLIX_V3_USER_MAX, remaining:-1, admin:true } : await getNetflixV3Usage(username);
+          return jsonResponse(res,200,{success:true,message:'Token ' + model.label + ' berhasil di-generate otomatis.',model:'v3',modelLabel:model.label,link:entry.link,result:{ plan:'Premium', model:'v3', modelLabel:model.label, link:entry.link, historyId:entry.id, token:entry.token, links:entry.links, mode:entry.mode, generatedAt:entry.generatedAt },history:entry,v3Usage});
+        } catch(e) {
+          if (slotReserved) { try { await releaseNetflixV3Slot(username); } catch(ignore) {} }
+          console.error('[NETFLIX V3] generate error:', e && e.message);
+          return jsonResponse(res,500,{success:false,message:'Gagal mengambil token Netflix Model V3. Coba lagi.'});
+        }
+      }
       let quota; try { quota = await consumeFeatureQuota(username, 'netflixPremium'); } catch(e) { return jsonResponse(res,e.statusCode || 500,{success:false,message:e.message}); }
       try {
         if (model.key === 'v2') {
@@ -12783,6 +12969,10 @@ const server = http.createServer(async (req, res) => {
       if (!(await validateSessionToken(username,token))) return jsonResponse(res,401,{success:false,message:'Sesi tidak valid.'});
       const admin=await getUserFromDb(username); if (!admin || !admin.isAdmin) return jsonResponse(res,403,{success:false,message:'Akses ditolak!'});
       const model=resolveNetflixModel(parsedUrl.searchParams.get('model'))||resolveNetflixModel('v1');
+      if (model.key !== 'v1') {
+        // V2 & V3 tidak memakai stok admin: tidak ada yang bisa dikelola di panel.
+        return jsonResponse(res,200,{success:true,model:model.key,modelLabel:model.label,auto:true,total:0,available:0,used:0,invalidFormat:0,tokens:[],message:model.short+' otomatis tanpa stok admin.'});
+      }
       const snap=await get(child(ref(db),model.poolNode)); const pool=snap.exists()?snap.val():{}; const tokens=Object.entries(pool).map(([id,v])=>({id,link:v.link,used:!!v.used,usedBy:v.usedBy||null,usedAt:v.usedAt||null,validFormat:isValidStoredTokenLink(v.link)}));
       const invalidFormatCount = tokens.filter(x=>!x.validFormat).length;
       return jsonResponse(res,200,{success:true,model:model.key,modelLabel:model.label,total:tokens.length,available:tokens.filter(x=>!x.used && x.validFormat).length,used:tokens.filter(x=>x.used).length,invalidFormat:invalidFormatCount,tokens:tokens.sort((a,b)=>Number(a.used)-Number(b.used))});
@@ -12793,6 +12983,7 @@ const server = http.createServer(async (req, res) => {
       if (!(await validateSessionToken(username,p.token||''))) return jsonResponse(res,401,{success:false,message:'Sesi tidak valid.'});
       const admin=await getUserFromDb(username); if (!admin || !admin.isAdmin) return jsonResponse(res,403,{success:false,message:'Akses ditolak!'});
       const model=resolveNetflixModel(p.model)||resolveNetflixModel('v1');
+      if (model.key !== 'v1') return jsonResponse(res,400,{success:false,message:model.short+' dibuat otomatis tanpa stok admin; admin tidak perlu memasukkan link untuk model ini.'});
       const links=Array.isArray(p.links)?p.links:[]; if (!links.length || links.length>5000) return jsonResponse(res,400,{success:false,message:'Masukkan 1 sampai 5.000 link per batch.'});
       const clean=[]; const rejected=[]; let recognizedNetflixCount=0;
       links.forEach((raw,idx)=>{
