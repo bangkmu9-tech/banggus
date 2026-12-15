@@ -3227,7 +3227,16 @@ async function convertSvgToXml({ svg, url }) {
   url = String(url || '').trim();
   if (!svg && !url) throw safeErr('Masukkan kode SVG atau URL file .svg terlebih dahulu.');
   if (url && !/^https?:\/\/\S+$/i.test(url)) throw safeErr('URL file .svg harus diawali http:// atau https://.');
-  const r = await svgToXmlRequest({ svg, url });
+  if (svg.length > 1.5 * 1024 * 1024) throw safeErr('Ukuran kode SVG terlalu besar (maksimal 1,5 MB).');
+  // Upstream menerima SVG lewat query string GET (batas header ~16KB). SVG panjang (mis. hasil upload file/foto)
+  // diunggah dulu ke hosting publik sementara, lalu dikirim sebagai URL file .svg.
+  let sendSvg = svg, sendUrl = url, viaUpload = false;
+  if (svg && !url && encodeURIComponent(svg).length > 6000) {
+    sendUrl = await uploadToPublicHost(Buffer.from(svg, 'utf8'), 'image/svg+xml', 'image.svg');
+    sendSvg = '';
+    viaUpload = true;
+  }
+  const r = await svgToXmlRequest({ svg: sendSvg, url: sendUrl });
   const data = svgToXmlCheck(r, 'Konversi SVG ke XML gagal.');
   const result = (data && data.result) || {};
   if (!result.xml || typeof result.xml !== 'string') throw safeErr('Respon layanan tidak berisi hasil XML.');
@@ -3235,7 +3244,7 @@ async function convertSvgToXml({ svg, url }) {
     format: result.format || 'android-vector-drawable',
     xml: result.xml,
     length: Number(result.length) || result.xml.length,
-    source: url ? 'url' : 'svg'
+    source: (url && !viaUpload) ? 'url' : 'svg'
   };
 }
 
@@ -5844,6 +5853,35 @@ const htmlTemplate = `<!DOCTYPE html>
         </div>
         <div style="display:flex; flex-direction:column; gap:8px; margin-top:12px;">
           <div>
+            <label class="field-label">Upload File <span style="color:var(--text-2);font-weight:400;">(file .svg langsung, atau foto PNG / JPG / WEBP)</span></label>
+            <label id="svg-dropzone" for="svg-file-input" ondragover="event.preventDefault()" ondrop="handleSvgDrop(event)" style="display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; padding:14px 12px; border:2px dashed rgba(16,185,129,0.45); border-radius:12px; background:var(--bg-0); cursor:pointer; text-align:center;">
+              <div id="svg-drop-empty" style="display:flex; flex-direction:column; align-items:center; gap:6px;">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <div style="font-weight:700; font-size:12.5px;">Tap untuk upload file atau foto</div>
+                <div style="font-size:10.5px; color:var(--text-2);">SVG maks 1,5MB &bull; Foto PNG, JPG, WEBP, GIF maks 8MB</div>
+              </div>
+              <div id="svg-file-preview" class="hide" style="width:100%;">
+                <img id="svg-preview-img" alt="Pratinjau" style="max-width:100%; max-height:160px; border-radius:8px; display:block; margin:0 auto; background:#fff;">
+                <div id="svg-file-info" class="mono" style="font-size:10.5px; color:var(--text-1); margin-top:8px; word-break:break-all;"></div>
+                <div style="font-size:10px; color:var(--text-2); margin-top:2px;">Tap untuk mengganti file</div>
+              </div>
+            </label>
+            <input type="file" id="svg-file-input" accept=".svg,image/svg+xml,image/png,image/jpeg,image/webp,image/gif" onchange="handleSvgFileSelect(event)" style="display:none;">
+            <div id="svg-raster-opts" class="hide" style="margin-top:8px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--bg-0);">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+                <div style="font-size:11px; font-weight:700;">Detail foto</div>
+                <select id="svg-detail" class="inp" onchange="svgApplyRaster()" style="width:auto; padding:6px 10px; font-size:12px;">
+                  <option value="24">Rendah (24 px)</option>
+                  <option value="32">Sedang (32 px)</option>
+                  <option value="48" selected>Tinggi (48 px)</option>
+                  <option value="64">Sangat tinggi (64 px)</option>
+                </select>
+              </div>
+              <div style="font-size:10.5px; color:var(--warn); line-height:1.5; margin-top:6px;">Foto diubah menjadi vector berbentuk kotak warna (pixel art), jadi hasilnya mirip foto tetapi tidak sehalus aslinya. Untuk hasil terbaik gunakan file .svg.</div>
+            </div>
+            <div style="margin-top:6px;"><button type="button" onclick="clearSvgUpload()" class="btn btn-ghost btn-xs">Hapus file</button></div>
+          </div>
+          <div>
             <label class="field-label">Kode SVG <span style="color:var(--text-2);font-weight:400;">(tempel kode svg; kosongkan bila memakai URL)</span></label>
             <textarea id="svg-code" class="inp mono" rows="6" style="width:100%; resize:vertical; font-size:11px;" placeholder='&lt;svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"&gt;
   &lt;circle cx="50" cy="50" r="40" fill="#ef4444"/&gt;
@@ -5857,7 +5895,8 @@ const htmlTemplate = `<!DOCTYPE html>
             <div style="font-size:11px; font-weight:700; color:var(--info); margin-bottom:6px;">Cara mengisi</div>
             <div style="font-size:10.5px; color:var(--text-2); line-height:1.6;">
               <div>1. Tempel kode SVG pada kolom "Kode SVG", atau isi URL file .svg pada kolom "URL File .svg". Salah satu saja yang diisi.</div>
-              <div>2. Contoh kode SVG yang bisa langsung dicoba:</div>
+              <div>2. Atau upload file .svg / foto lewat kotak Upload di atas; kodenya otomatis terisi pada kolom Kode SVG.</div>
+              <div>3. Contoh kode SVG yang bisa langsung dicoba:</div>
             </div>
             <pre class="mono" id="svg-example-snippet" style="font-size:10px; color:var(--accent-text); white-space:pre-wrap; word-break:break-all; background:var(--bg-1); border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin:6px 0 8px;"></pre>
             <button type="button" onclick="fillSvgExample()" class="btn btn-ghost btn-xs">Isi Contoh Kode SVG</button>
@@ -7326,6 +7365,119 @@ function fillSvgExample() {
   if (ta) ta.value = SVG_EXAMPLE_SVG;
   if (url) url.value = '';
   showToast('Contoh kode SVG dimasukkan. Tekan Konversi ke XML.', 'success');
+}
+var SVG_UP_MAX_SVG = 1.5 * 1024 * 1024;
+var SVG_UP_MAX_IMG = 8 * 1024 * 1024;
+var SVG_UP_MAX_CODE = 150000;
+var svgUpObjUrl = null, svgRasterImg = null, svgRasterFile = null, svgFromUpload = false;
+function svgUpSize(n) { return n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
+function svgUpIsSvg(f) { return f.type === 'image/svg+xml' || /\\.svg$/i.test(f.name || ''); }
+function svgUpIsRaster(f) { return /^image\\/(png|jpe?g|webp|gif)$/i.test(f.type || '') || /\\.(png|jpe?g|webp|gif)$/i.test(f.name || ''); }
+function svgSetPreview(file, infoText) {
+  var wrap = document.getElementById('svg-file-preview'), empty = document.getElementById('svg-drop-empty');
+  var img = document.getElementById('svg-preview-img'), info = document.getElementById('svg-file-info');
+  if (!wrap || !empty || !img || !info) return;
+  if (svgUpObjUrl) { URL.revokeObjectURL(svgUpObjUrl); svgUpObjUrl = null; }
+  if (!file) { wrap.classList.add('hide'); empty.classList.remove('hide'); img.removeAttribute('src'); info.innerText = ''; return; }
+  svgUpObjUrl = URL.createObjectURL(file);
+  img.src = svgUpObjUrl;
+  info.innerText = infoText || file.name;
+  wrap.classList.remove('hide'); empty.classList.add('hide');
+}
+function svgRasterToSvg(img, maxSide) {
+  var w0 = img.naturalWidth || img.width, h0 = img.naturalHeight || img.height;
+  var sc = Math.min(1, maxSide / Math.max(w0, h0));
+  var w = Math.max(1, Math.round(w0 * sc)), h = Math.max(1, Math.round(h0 * sc));
+  var c = document.createElement('canvas'); c.width = w; c.height = h;
+  var ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, w, h);
+  var d = ctx.getImageData(0, 0, w, h).data;
+  var hex = function (v) { var q = Math.round(v / 17) * 17; return (q < 16 ? '0' : '') + q.toString(16); };
+  var groups = {}, runs = 0;
+  for (var y = 0; y < h; y++) {
+    var x = 0;
+    while (x < w) {
+      var i = (y * w + x) * 4;
+      if (d[i + 3] < 128) { x++; continue; }
+      var key = hex(d[i]) + hex(d[i + 1]) + hex(d[i + 2]);
+      var len = 1;
+      while (x + len < w) {
+        var j = (y * w + x + len) * 4;
+        if (d[j + 3] < 128 || hex(d[j]) + hex(d[j + 1]) + hex(d[j + 2]) !== key) break;
+        len++;
+      }
+      (groups[key] = groups[key] || []).push('M' + x + ' ' + y + 'h' + len + 'v1h-' + len + 'z');
+      runs++;
+      x += len;
+    }
+  }
+  var out = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">';
+  Object.keys(groups).forEach(function (k) { out += '<path fill="#' + k + '" d="' + groups[k].join('') + '"/>'; });
+  out += '</svg>';
+  return { svg: out, w: w, h: h, runs: runs, colors: Object.keys(groups).length };
+}
+function svgApplyRaster() {
+  if (!svgRasterImg) return;
+  var sel = document.getElementById('svg-detail');
+  var side = Number(sel && sel.value) || 48, res = null, reduced = false;
+  try {
+    while (true) {
+      res = svgRasterToSvg(svgRasterImg, side);
+      if (res.svg.length <= SVG_UP_MAX_CODE || side <= 16) break;
+      side = Math.max(16, Math.floor(side * 0.75)); reduced = true;
+    }
+  } catch (e) { return showToast('Gagal memproses foto.', 'error'); }
+  if (!res.runs) return showToast('Foto kosong atau seluruhnya transparan.', 'error');
+  document.getElementById('svg-code').value = res.svg;
+  document.getElementById('svg-url').value = '';
+  svgFromUpload = true;
+  var info = document.getElementById('svg-file-info');
+  if (info && svgRasterFile) info.innerText = svgRasterFile.name + ' \\u2022 ' + svgUpSize(svgRasterFile.size) + ' \\u2022 vector ' + res.w + 'x' + res.h + ' px, ' + res.colors + ' warna';
+  showToast(reduced ? 'Detail diturunkan otomatis agar ukuran kode wajar. Tekan Konversi ke XML.' : 'Foto diubah ke kode SVG. Tekan Konversi ke XML.', 'success');
+}
+async function handleSvgFile(file) {
+  if (!file) return;
+  var opts = document.getElementById('svg-raster-opts');
+  if (svgUpIsSvg(file)) {
+    if (file.size > SVG_UP_MAX_SVG) return showToast('File SVG maksimal 1,5 MB.', 'error');
+    var text = '';
+    try { text = await file.text(); } catch (e) { return showToast('Gagal membaca file.', 'error'); }
+    if (text.toLowerCase().indexOf('<svg') < 0) return showToast('File ini bukan SVG yang valid.', 'error');
+    svgRasterImg = null; svgRasterFile = null;
+    if (opts) opts.classList.add('hide');
+    document.getElementById('svg-code').value = text.trim();
+    document.getElementById('svg-url').value = '';
+    svgFromUpload = true;
+    svgSetPreview(file, file.name + ' \\u2022 ' + svgUpSize(file.size) + ' \\u2022 kode SVG dimuat');
+    return showToast('File SVG dimuat. Tekan Konversi ke XML.', 'success');
+  }
+  if (svgUpIsRaster(file)) {
+    if (file.size > SVG_UP_MAX_IMG) return showToast('Ukuran foto maksimal 8 MB.', 'error');
+    svgRasterFile = file;
+    svgSetPreview(file, file.name + ' \\u2022 ' + svgUpSize(file.size));
+    var img = new Image();
+    img.onload = function () { svgRasterImg = img; if (opts) opts.classList.remove('hide'); svgApplyRaster(); };
+    img.onerror = function () { svgRasterImg = null; showToast('Gagal membaca foto. Pastikan file gambar valid.', 'error'); };
+    img.src = svgUpObjUrl;
+    return;
+  }
+  showToast('Format tidak didukung. Gunakan .svg, PNG, JPG, WEBP, atau GIF.', 'error');
+}
+function handleSvgFileSelect(e) {
+  var f = e.target.files && e.target.files[0];
+  handleSvgFile(f);
+  e.target.value = '';
+}
+function handleSvgDrop(e) {
+  e.preventDefault();
+  var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  handleSvgFile(f);
+}
+function clearSvgUpload() {
+  svgRasterImg = null; svgRasterFile = null;
+  svgSetPreview(null);
+  var opts = document.getElementById('svg-raster-opts'); if (opts) opts.classList.add('hide');
+  if (svgFromUpload) { var ta = document.getElementById('svg-code'); if (ta) ta.value = ''; svgFromUpload = false; }
 }
 function svgXmlResultHtml(metaText, xml) {
   return '<div class="card" style="padding:12px;">'
