@@ -3222,17 +3222,64 @@ function svgToXmlCheck(r, failMsg) {
   }
   return r.data;
 }
-async function convertSvgToXml({ svg, url }) {
+// Konversi lokal untuk SVG sederhana (hanya <path fill="#rrggbb" d="...">), mis. hasil "foto -> vector" dari panel.
+// Tidak butuh upstream, jadi tidak ada batas panjang kode dan tidak bergantung pada hosting file.
+function svgSimplePathsToVectorXml(svg) {
+  const root = /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="(\d{1,5})" height="(\d{1,5})" viewBox="0 0 (\d{1,5}) (\d{1,5})">([\s\S]*)<\/svg>$/.exec(String(svg || '').trim());
+  if (!root) return null;
+  const W = Number(root[1]), H = Number(root[2]), VW = Number(root[3]), VH = Number(root[4]);
+  if (!W || !H || !VW || !VH) return null;
+  const pathRe = /<path fill="#([0-9a-fA-F]{6})" d="([MmHhVvZz0-9 .\-]+)"\/>/g;
+  const items = [];
+  let m, last = 0, rest = '';
+  while ((m = pathRe.exec(root[5])) !== null) {
+    rest += root[5].slice(last, m.index);
+    last = pathRe.lastIndex;
+    items.push({ color: m[1].toUpperCase(), d: m[2] });
+  }
+  rest += root[5].slice(last);
+  if (!items.length || rest.trim() !== '') return null;
+  const MAX_PATH = 20000; // satu atribut pathData di Android sebaiknya < 32.767 karakter
+  const nodes = [];
+  items.forEach((it) => {
+    const parts = it.d.split(/(?=M)/);
+    let cur = '';
+    parts.forEach((seg) => {
+      if (cur && (cur.length + seg.length) > MAX_PATH) { nodes.push({ color: it.color, d: cur }); cur = ''; }
+      cur += seg;
+    });
+    if (cur) nodes.push({ color: it.color, d: cur });
+  });
+  let xml = '<?xml version="1.0" encoding="utf-8"?>\n'
+    + '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
+    + '    android:width="' + W + 'dp"\n'
+    + '    android:height="' + H + 'dp"\n'
+    + '    android:viewportWidth="' + VW + '"\n'
+    + '    android:viewportHeight="' + VH + '">\n';
+  nodes.forEach((n) => {
+    xml += '    <path\n        android:fillColor="#' + n.color + '"\n        android:pathData="' + n.d + '" />\n';
+  });
+  xml += '</vector>';
+  return { format: 'android-vector-drawable', xml, length: xml.length, source: 'svg' };
+}
+
+async function convertSvgToXml({ svg, url, publicBase }) {
   svg = String(svg || '').trim();
   url = String(url || '').trim();
   if (!svg && !url) throw safeErr('Masukkan kode SVG atau URL file .svg terlebih dahulu.');
   if (url && !/^https?:\/\/\S+$/i.test(url)) throw safeErr('URL file .svg harus diawali http:// atau https://.');
   if (svg.length > 1.5 * 1024 * 1024) throw safeErr('Ukuran kode SVG terlalu besar (maksimal 1,5 MB).');
+  if (svg && !url) { const local = svgSimplePathsToVectorXml(svg); if (local) return local; }
   // Upstream menerima SVG lewat query string GET (batas header ~16KB). SVG panjang (mis. hasil upload file/foto)
   // diunggah dulu ke hosting publik sementara, lalu dikirim sebagai URL file .svg.
   let sendSvg = svg, sendUrl = url, viaUpload = false;
   if (svg && !url && encodeURIComponent(svg).length > 6000) {
-    sendUrl = await uploadToPublicHost(Buffer.from(svg, 'utf8'), 'image/svg+xml', 'image.svg');
+    // Utamakan URL dari server sendiri bila domainnya publik; jika tidak, pakai hosting publik sementara.
+    if (publicBase && !isPrivateOrLocalBase(publicBase)) {
+      sendUrl = String(publicBase).replace(/\/+$/, '') + '/hd-tmp/' + hdTempStore(Buffer.from(svg, 'utf8'), 'image/svg+xml') + '.svg';
+    } else {
+      sendUrl = await uploadToPublicHost(Buffer.from(svg, 'utf8'), 'image/svg+xml', 'image.svg');
+    }
     sendSvg = '';
     viaUpload = true;
   }
@@ -13627,10 +13674,12 @@ const server = http.createServer(async (req, res) => {
       return res.end();
 
     } else if (parsedUrl.pathname.indexOf('/hd-tmp/') === 0 && req.method === 'GET') {
-      const tok = parsedUrl.pathname.slice('/hd-tmp/'.length);
+      const tok = parsedUrl.pathname.slice('/hd-tmp/'.length).replace(/\.svg$/, '');
       const item = /^[a-f0-9]{32}$/.test(tok) ? hdTempImages.get(tok) : null;
       if (!item || item.exp < Date.now()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
-      res.writeHead(200, { 'Content-Type': item.contentType, 'Content-Length': item.buffer.length, 'Cache-Control': 'no-store' });
+      const hdHeaders = { 'Content-Type': item.contentType, 'Content-Length': item.buffer.length, 'Cache-Control': 'no-store' };
+      if (/svg/i.test(item.contentType)) hdHeaders['Content-Security-Policy'] = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
+      res.writeHead(200, hdHeaders);
       res.end(item.buffer);
 
     } else if (parsedUrl.pathname.indexOf('/live-tmp/') === 0 && req.method === 'GET') {
@@ -15893,7 +15942,9 @@ const server = http.createServer(async (req, res) => {
       try { quota = await consumeFeatureQuota(requester, 'svgToXml'); }
       catch (e) { return jsonResponse(res, e.statusCode || 500, { success:false, message:e.message }); }
       try {
-        const converted = await convertSvgToXml({ svg, url });
+        const svgProto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+        const svgBase = process.env.PUBLIC_URL || (svgProto + '://' + req.headers.host);
+        const converted = await convertSvgToXml({ svg, url, publicBase: svgBase });
         let oid = null;
         try {
           oid = generateOrderId('SVG');
