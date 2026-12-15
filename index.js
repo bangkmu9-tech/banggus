@@ -2412,11 +2412,37 @@ const LIVE_FFMPEG_MAX_PARALLEL = 2;
 const LIVE_OUTPUT_MAX_BYTES = 60 * 1024 * 1024;
 let liveFfmpegOk = false;
 let liveFfmpegActive = 0;
-execFile('ffmpeg', ['-version'], { timeout: 8000 }, (err) => {
-  liveFfmpegOk = !err;
-  console.log(err
-    ? '[FOTO LIVE] ffmpeg tidak ditemukan: durasi/loop hanya berlaku di pemutar panel. Pasang ffmpeg (apt install ffmpeg / pkg install ffmpeg) agar video benar-benar dipotong/diulang.'
-    : '[FOTO LIVE] ffmpeg siap: konversi durasi, loop & foto diam aktif.');
+// Lokasi biner ffmpeg/ffprobe. Urutan: env (FFMPEG_PATH / FFPROBE_PATH) -> paket npm bawaan
+// (ffmpeg-static / ffprobe-static, jalan di Vercel tanpa pasang apa pun di server) -> ffmpeg di PATH sistem.
+// Di Vercel folder proyek read-only; bila biner tidak executable, disalin ke /tmp lalu di-chmod.
+function liveResolveBin(name, envKey, pkgName) {
+  const fromEnv = process.env[envKey];
+  if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
+  let bin = '';
+  try {
+    const mod = require(pkgName);
+    bin = typeof mod === 'string' ? mod : (mod && mod.path) || '';
+  } catch (e) { bin = ''; }
+  if (!bin || !fs.existsSync(bin)) return name;
+  try { fs.accessSync(bin, fs.constants.X_OK); return bin; } catch (e) {}
+  try {
+    const dest = path.join(os.tmpdir(), 'bin-' + name);
+    if (!fs.existsSync(dest)) { fs.copyFileSync(bin, dest); }
+    fs.chmodSync(dest, 0o755);
+    return dest;
+  } catch (e) { return bin; }
+}
+const LIVE_FFMPEG_BIN = liveResolveBin('ffmpeg', 'FFMPEG_PATH', 'ffmpeg-static');
+const LIVE_FFPROBE_BIN = liveResolveBin('ffprobe', 'FFPROBE_PATH', 'ffprobe-static');
+// Promise agar request pertama pada cold start (serverless) menunggu pengecekan selesai.
+const liveFfmpegReady = new Promise((resolve) => {
+  execFile(LIVE_FFMPEG_BIN, ['-version'], { timeout: 8000 }, (err) => {
+    liveFfmpegOk = !err;
+    console.log(err
+      ? '[FOTO LIVE] ffmpeg tidak ditemukan (' + LIVE_FFMPEG_BIN + '): durasi/loop hanya berlaku di pemutar panel. Jalankan "npm i ffmpeg-static ffprobe-static" atau set FFMPEG_PATH / FFPROBE_PATH.'
+      : '[FOTO LIVE] ffmpeg siap (' + LIVE_FFMPEG_BIN + '): konversi durasi, loop & foto diam aktif.');
+    resolve(liveFfmpegOk);
+  });
 });
 function normalizeLiveDuration(v) {
   const n = Number(v);
@@ -2437,21 +2463,21 @@ function liveExtFor(contentType, kind) {
 }
 async function liveRunFfmpeg(args) {
   try {
-    await execFileAsync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y'].concat(args), { timeout: LIVE_FFMPEG_TIMEOUT, maxBuffer: 10 * 1024 * 1024 });
+    await execFileAsync(LIVE_FFMPEG_BIN, ['-hide_banner', '-loglevel', 'error', '-y'].concat(args), { timeout: LIVE_FFMPEG_TIMEOUT, maxBuffer: 10 * 1024 * 1024 });
   } catch (e) {
     console.error('[FOTO LIVE] ffmpeg gagal:', String((e && e.stderr) || (e && e.message) || e).split('\n').slice(-4).join(' | '));
     throw new Error(e && e.killed ? 'Konversi media terlalu lama' : 'Media tidak dapat dikonversi, coba berkas lain');
   }
 }
 async function liveProbeSize(file) {
-  const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file], { timeout: 15000 });
+  const { stdout } = await execFileAsync(LIVE_FFPROBE_BIN, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file], { timeout: 15000 });
   const m = String(stdout).trim().split(',').map(Number);
   if (m.length < 2 || !(m[0] > 0) || !(m[1] > 0)) throw new Error('Ukuran media tidak terbaca');
   return { w: m[0], h: m[1] };
 }
 async function liveProbeDuration(file) {
   try {
-    const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { timeout: 15000 });
+    const { stdout } = await execFileAsync(LIVE_FFPROBE_BIN, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { timeout: 15000 });
     const n = parseFloat(String(stdout).trim());
     return isFinite(n) ? n : 0;
   } catch (e) { return 0; }
@@ -12852,6 +12878,7 @@ const server = http.createServer(async (req, res) => {
       const userObj = await getUserFromDb(username);
       if (!userObj) return jsonResponse(res, 404, { success: false, message: 'User tidak ditemukan' });
       try { await checkFeatureAccessForUser(username, 'fotolive'); } catch (e) { return jsonResponse(res, 200, { success: true, allowed: false, message: e.message }); }
+      await liveFfmpegReady;
       const usedQuota = userObj.activatedEmails ? userObj.activatedEmails.length : 0;
       const totalQuota = (userObj.baseQuota || BASE_QUOTA) + (userObj.bonusQuota || 0);
       if (userObj.isAdmin || isVipActiveUser(userObj)) return jsonResponse(res, 200, { success: true, allowed: true, message: 'Limit request tersedia', quotaInfo: { usedQuota, bonusQuota: userObj.bonusQuota || 0, totalQuota }, liveInfo: { ffmpeg: liveFfmpegOk, durations: LIVE_DURATIONS } });
@@ -12910,12 +12937,13 @@ const server = http.createServer(async (req, res) => {
         }
         // Durasi / loop / foto diam: video & GIF selalu diproses; foto diproses bila mode Foto Live aktif.
         const animatedSrc = kind === 'video' || contentType === 'image/gif';
+        await liveFfmpegReady;
         if (animatedSrc || liveOn) {
           if (liveFfmpegOk) {
             const conv = await liveConvertMedia(resultBuffer, { kind, contentType: resultContentType, duration, live: liveOn, loop: loopOn, pause: pauseOn, playLen, pauseLen });
             resultBuffer = conv.buffer; resultContentType = conv.contentType; outKind = conv.outKind; converted = true;
           } else {
-            warning = 'ffmpeg belum terpasang di server: durasi, loop & foto diam hanya berlaku di pemutar panel.';
+            warning = 'ffmpeg tidak dapat dijalankan di server: durasi, loop & foto diam hanya berlaku di pemutar panel.';
           }
         }
         const token = liveTempStore(resultBuffer, resultContentType);
