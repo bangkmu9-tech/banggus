@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 const tls = require('tls');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
@@ -3495,14 +3496,14 @@ const BANGGUS_AI_UI = String.raw`<section id="banggus-ai-panel" role="dialog" ar
     <div id="banggus-ai-attach" class="bai-attach hide"><span id="banggus-ai-file-name"></span><button type="button" onclick="BanggusAI.removeFile()" aria-label="Hapus lampiran">&times;</button></div>
     <div id="banggus-ai-img-attach" class="bai-attach hide"><div class="bai-attach-main"><img id="banggus-ai-thumb" alt="Pratinjau foto"><span id="banggus-ai-img-name"></span></div><button type="button" onclick="BanggusAI.removeImage()" aria-label="Hapus foto">&times;</button></div>
     <div class="bai-input-row">
-      <label class="bai-icon bai-clip" title="Kirim file (teks / kode)" aria-label="Kirim file teks atau kode"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><input id="banggus-ai-file" type="file" accept=".txt,.md,.markdown,.csv,.tsv,.json,.jsonc,.js,.mjs,.cjs,.jsx,.ts,.tsx,.html,.htm,.css,.scss,.sass,.less,.py,.java,.kt,.kts,.php,.rb,.go,.rs,.c,.h,.cpp,.hpp,.cc,.cs,.swift,.dart,.lua,.sh,.bash,.zsh,.bat,.ps1,.sql,.xml,.yml,.yaml,.toml,.ini,.cfg,.conf,.log,.vue,.svelte,.r,.pl,.gradle,.properties,text/*" onchange="BanggusAI.fileChanged(this)"></label>
+      <label class="bai-icon bai-clip" title="Kirim file (teks / kode)" aria-label="Kirim file teks atau kode"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><input id="banggus-ai-file" type="file" accept=".txt,.md,.markdown,.csv,.tsv,.json,.jsonc,.js,.mjs,.cjs,.jsx,.ts,.tsx,.html,.htm,.css,.scss,.sass,.less,.py,.java,.kt,.kts,.php,.rb,.go,.rs,.c,.h,.cpp,.hpp,.cc,.cs,.swift,.dart,.lua,.sh,.bash,.zsh,.bat,.ps1,.sql,.xml,.yml,.yaml,.toml,.ini,.cfg,.conf,.log,.vue,.svelte,.r,.pl,.gradle,.properties,.pdf,.docx,.xlsx,.pptx,.odt,.ods,.odp,.rtf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/*" onchange="BanggusAI.fileChanged(this)"></label>
       <label class="bai-icon bai-clip" title="Kirim foto (PNG/JPG)" aria-label="Kirim foto PNG atau JPG"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg><input id="banggus-ai-photo" type="file" accept="image/png,image/jpeg" onchange="BanggusAI.photoChanged(this)"></label>
       <button type="button" class="bai-icon" onclick="BanggusAI.openCamera()" title="Ambil foto dari kamera" aria-label="Ambil foto dari kamera"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
       <input id="banggus-ai-cam-fallback" type="file" accept="image/*" capture="environment" style="display:none" onchange="BanggusAI.photoChanged(this)">
-      <textarea id="banggus-ai-input" rows="1" maxlength="12000" placeholder="Tulis pesan ke Banggus..." aria-label="Pesan"></textarea>
+      <textarea id="banggus-ai-input" rows="1" maxlength="250000" placeholder="Tulis pesan ke Banggus... boleh panjang, tempel teks/dokumen panjang di sini" aria-label="Pesan"></textarea>
       <button type="button" id="banggus-ai-send" class="bai-send" onclick="BanggusAI.send()" aria-label="Kirim"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg></button>
     </div>
-    <div class="bai-foot"><span>Enter kirim &middot; Shift+Enter baris baru</span></div>
+    <div class="bai-foot"><span>Enter kirim &middot; Shift+Enter baris baru</span><span id="banggus-ai-count" class="bai-count hide"></span></div>
   </footer>
 
   <div id="banggus-ai-cam" role="dialog" aria-modal="true" aria-label="Kamera">
@@ -3589,13 +3590,16 @@ const BANGGUS_AI_UI = String.raw`<section id="banggus-ai-panel" role="dialog" ar
 .bai-input-row{display:flex;align-items:flex-end;gap:6px;padding:6px;border-radius:16px;background:var(--bg-0,#0e1013);border:1px solid var(--line-2,#2d333f);transition:border-color .15s,box-shadow .15s}
 .bai-input-row:focus-within{border-color:var(--accent,#3b7de6);box-shadow:0 0 0 3px var(--accent-soft,rgba(59,125,230,.14))}
 .bai-clip input{display:none}
-#banggus-ai-input{flex:1;min-width:0;resize:none;max-height:160px;border:0;outline:0;background:transparent;color:var(--text-0,#e8ebf0);font:inherit;font-size:14px;line-height:1.5;padding:8px 4px}
+#banggus-ai-input{flex:1;min-width:0;resize:none;max-height:260px;border:0;outline:0;background:transparent;color:var(--text-0,#e8ebf0);font:inherit;font-size:14px;line-height:1.5;padding:8px 4px}
 .bai-send{flex:0 0 36px;width:36px;height:36px;border-radius:11px;border:0;background:var(--accent,#3b7de6);color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;transition:filter .15s,opacity .15s}
 .bai-send:hover:not(:disabled){filter:brightness(1.12)}
 .bai-send:disabled{opacity:.45;cursor:not-allowed}
 .bai-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:7px;padding:0 4px;font-size:11px;color:var(--text-2,#727b8a)}
 .bai-foot button{border:0;background:none;color:var(--accent,#3b7de6);font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;padding:2px 0}
 .bai-foot button:hover{text-decoration:underline}
+.bai-count{font-size:11px;color:var(--text-2,#727b8a);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bai-count.warn{color:var(--warn,#e0a63c)}
+.bai-count.max{color:var(--err,#e8686a);font-weight:700}
 #banggus-ai-admin{display:none;max-height:46vh;max-height:46dvh;overflow-y:auto;padding:14px;background:var(--bg-1,#15181d);border-bottom:1px solid var(--line,#232832)}
 #banggus-ai-admin.open{display:block}
 .bai-admin-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;font-size:13px}
@@ -3646,9 +3650,10 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
 (function(){
  var BT=String.fromCharCode(96);
  var LOGO='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>';
- var SUGGEST=['Tulis caption promosi yang singkat dan menarik','Jelaskan sesuatu dengan bahasa yang sederhana','Bantu saya memperbaiki kode program','Beri ide konten video pendek'];
- var TEXT_EXT=/\.(txt|md|markdown|csv|tsv|json|jsonc|js|mjs|cjs|jsx|ts|tsx|html|htm|css|scss|sass|less|py|java|kt|kts|php|rb|go|rs|c|h|cpp|hpp|cc|cs|swift|dart|lua|sh|bash|zsh|bat|ps1|sql|xml|yml|yaml|toml|ini|cfg|conf|log|vue|svelte|r|pl|gradle|properties)$/i;
+ var SUGGEST=['Tulis caption promosi yang singkat dan menarik','Bantu saya memperbaiki kode program','Buatkan aplikasi todo list sederhana (kirim sebagai file)','Rencanakan versi saya dari aplikasi Catatan: fitur, layar, dan data','Beri ide konten video pendek'];
+ var TEXT_EXT=/\.(txt|md|markdown|csv|tsv|json|jsonc|js|mjs|cjs|jsx|ts|tsx|html|htm|css|scss|sass|less|py|java|kt|kts|php|rb|go|rs|c|h|cpp|hpp|cc|cs|swift|dart|lua|sh|bash|zsh|bat|ps1|sql|xml|yml|yaml|toml|ini|cfg|conf|log|vue|svelte|r|pl|gradle|properties|pdf|docx|xlsx|pptx|odt|ods|odp|rtf)$/i;
  var state={file:null,image:null,history:[],msgs:[],settings:null,adminSettings:null,busy:false,restoredFor:null,adminLoaded:false};
+ var MAXCH=250000; // batas pesan teks panjang (samakan dengan BANGGUS_MAX_MESSAGE_CHARS di server)
  function el(id){return document.getElementById(id);}
  function auth(){return {username:localStorage.getItem('savedUsername')||'',token:localStorage.getItem('authToken')||''};}
  function toast(m,t){if(typeof showToast==='function')showToast(m,t||'error',3500);}
@@ -3656,10 +3661,10 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
  function chatKey(){return 'banggus_ai_chat_'+(auth().username||'tamu');}
  function modelKey(){return 'banggus_ai_model_'+(auth().username||'tamu');}
  function saveChat(){
-  function strip(m){var c=Object.assign({},m);if(c.files)c.files=c.files.map(function(f){return {name:f.name,size:f.size,mime:f.mime,b64:f.b64||''};});return c;}
+  function strip(m){var c=Object.assign({},m);if(typeof c.content==='string'&&c.content.length>12000)c.content=c.content.slice(0,12000)+'…';if(c.files)c.files=c.files.map(function(f){return {name:f.name,size:f.size,mime:f.mime,b64:f.b64||''};});return c;}
   var list=state.msgs.slice(-40).map(strip);
   try{localStorage.setItem(chatKey(),JSON.stringify(list));}
-  catch(e){try{localStorage.setItem(chatKey(),JSON.stringify(list.map(function(m){if(m.files)m.files=m.files.map(function(f){return {name:f.name,size:f.size,mime:f.mime,b64:''};});return m;})));}catch(e2){}}
+  catch(e){try{localStorage.setItem(chatKey(),JSON.stringify(list.map(function(m){if(m.files)m.files=m.files.map(function(f){return {name:f.name,size:f.size,mime:f.mime,b64:''};});if(typeof m.content==='string'&&m.content.length>6000)m.content=m.content.slice(0,6000)+'…';return m;})));}catch(e2){}}
  }
  function loadChat(){try{var r=JSON.parse(localStorage.getItem(chatKey())||'[]');return Array.isArray(r)?r:[];}catch(e){return [];}}
  function fmtTime(t){try{return new Date(t).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'});}catch(e){return '';}}
@@ -3732,7 +3737,16 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
   el('banggus-ai-input').disabled=b;
   setStatus(b?'busy':(state.settings&&state.settings.enabled===false?'off':'on'));
  }
- function autoGrow(){var t=el('banggus-ai-input');t.style.height='auto';t.style.height=Math.min(t.scrollHeight,160)+'px';}
+ function autoGrow(){var t=el('banggus-ai-input');t.style.height='auto';t.style.height=Math.min(t.scrollHeight,260)+'px';updateCount();}
+ function updateCount(){
+  var box=el('banggus-ai-count');if(!box)return;
+  var n=(el('banggus-ai-input').value||'').length;
+  if(!n){box.classList.add('hide');box.textContent='';return;}
+  box.classList.remove('hide');
+  box.textContent=n.toLocaleString('id-ID')+' / '+MAXCH.toLocaleString('id-ID');
+  box.classList.toggle('warn',n>=MAXCH*0.9&&n<MAXCH);
+  box.classList.toggle('max',n>=MAXCH);
+ }
  function showAttach(){
   var box=el('banggus-ai-attach');
   if(state.file){el('banggus-ai-file-name').textContent='\ud83d\udcce '+state.file.name+' ('+Math.max(1,Math.round(state.file.size/1024))+' KB)';box.classList.remove('hide');}
@@ -3790,7 +3804,7 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
  function welcome(){
   var root=el('banggus-ai-messages');root.innerHTML='';
   var w=document.createElement('div');w.className='bai-welcome';
-  w.innerHTML='<div class="bai-logo bai-logo-lg">'+LOGO+'</div><h2>Halo, ada yang bisa dibantu?</h2><p>Tanya apa saja, kirim file kode untuk diperbaiki (hasilnya dikirim balik sebagai file yang bisa langsung diunduh), kirim foto (PNG/JPG), atau ambil foto dari kamera.</p><div class="bai-chips"></div>';
+  w.innerHTML='<div class="bai-logo bai-logo-lg">'+LOGO+'</div><h2>Halo, ada yang bisa dibantu?</h2><p>Tanya apa saja. Kirim file kode, PDF, atau dokumen Office untuk dibaca; jika meminta kode/aplikasi, hasilnya dikirim otomatis sebagai file yang bisa langsung diunduh. Pilih model <b>Replica Master</b> untuk merencanakan sekaligus membangun aplikasi; kirim foto (PNG/JPG) atau ambil dari kamera.</p><div class="bai-chips"></div>';
   var chips=w.querySelector('.bai-chips');
   SUGGEST.forEach(function(s){
    var b=document.createElement('button');b.type='button';b.className='bai-chip';b.textContent=s;
@@ -3964,8 +3978,8 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
   fileChanged:function(input){
    var f=input.files&&input.files[0];input.value='';
    if(!f)return;
-   if(!TEXT_EXT.test(f.name))return toast('Hanya file teks atau kode yang didukung (.txt, .md, .json, .js, .html, .css, .py, .php, .java, dll).');
-   if(f.size>2*1024*1024)return toast('Ukuran file maksimal 2 MB.');
+   if(!TEXT_EXT.test(f.name))return toast('File didukung: teks/kode (.txt, .md, .json, .js, .py, .html, …), PDF, dan dokumen Office (.docx, .xlsx, .pptx). Foto pakai tombol foto.');
+   if(f.size>8*1024*1024)return toast('Ukuran file maksimal 8 MB.');
    state.file=f;showAttach();
   },
   removeFile:function(){state.file=null;showAttach();},
@@ -11602,7 +11616,7 @@ const KYZZ_AI_BASE = 'https://api.kyzznekoo.my.id/api/ai/';
 const KYZZ_AI_KEY = KYZZ_MASTER_KEY;
 const KYZZ_AI_UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36';
 // Naikkan angka ini bila daftar model bawaan diganti, agar daftar model lama di database otomatis diganti.
-const BANGGUS_MODELS_VERSION = 2;
+const BANGGUS_MODELS_VERSION = 3;
 function kyzzModel(slug, name, level, speed) {
   return { id: slug.replace(/[^a-zA-Z0-9_-]/g, '-'), name, providerModel: slug, level, speed, vipOnly: false, active: true };
 }
@@ -11612,6 +11626,10 @@ const BANGGUS_AI_DEFAULTS = {
   vipLevel: 'high',
   models: [
     kyzzModel('gpt-4o-landing', 'GPT-4o', 'high', 'normal'),
+    // Replica Master: penggabungan 11 skill Replika (recon, architect, design, build, backend, test,
+    // diff, entrepreneur, brand, launch, deploy) menjadi satu agen yang bekerja sesuai prompt user.
+    // Beratnya di system prompt khusus (banggusReplicaSystemPrompt); upstream memakai model teks kuat.
+    { id: 'replica-master', name: 'Replica Master • Klon & Bangun Aplikasi', providerModel: 'gpt-4o-landing', level: 'high', speed: 'normal', vipOnly: false, active: true, replica: true },
     kyzzModel('claude-haiku-4.5-landing', 'Claude Haiku 4.5', 'high', 'cepat'),
     kyzzModel('deepseek-v-3-2-landing', 'DeepSeek V3.2 (Landing)', 'high', 'normal'),
     kyzzModel('llama-3.3-70b-instruct', 'Llama 3.3 70B Instruct', 'medium', 'normal'),
@@ -11660,16 +11678,133 @@ async function banggusAuth(body) {
   const user = await getUserFromDb(username);
   return user ? { username, user } : null;
 }
-// Membaca file teks/kode yang dikirim user (base64 dari browser). File biner (PDF, Office, zip, dll) ditolak.
+// ====== Pembacaan lampiran user ======
+// Mendukung teks/kode, PDF (ekstraksi teks alur FlateDecode), dokumen Office modern (.docx/.xlsx/.pptx/.odt/.ods/.odp, ber-ZIP),
+// dan RTF. File biner lain (foto, video, arsip zip lama, .doc versi lama) ditolak dengan pesan yang jelas.
+function banggusSafeAttachName(fileName) {
+  return String(fileName || 'lampiran.txt').split(/[\\/]/).pop().replace(/[^\w.\- ]/g, '_').replace(/\s+/g, '_').slice(0, 100) || 'lampiran.txt';
+}
+function pdfUnescapeLiteral(s) {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c !== '\\') { out += c; continue; }
+    const n = s[i + 1];
+    if (n == null) break;
+    if (n >= '0' && n <= '7') {
+      let oct = ''; let j = i + 1;
+      while (j < s.length && j < i + 4 && s[j] >= '0' && s[j] <= '7') { oct += s[j]; j++; }
+      out += String.fromCharCode(parseInt(oct, 8)); i = j - 1;
+    } else {
+      out += ({ n: '\n', r: '\r', t: '\t', '(': '(', ')': ')', '\\': '\\' })[n] || n; i++;
+    }
+  }
+  return out;
+}
+function pdfDecodeStrings(s) {
+  let out = '';
+  const tj = /\((?:\\.|[^\\()])*\)[ \t]*(?:Tj|'|")/g; let m;
+  while ((m = tj.exec(s))) out += pdfUnescapeLiteral(m[0].replace(/\)[ \t]*(?:Tj|'|").*$/, '').replace(/^\(/, '')) + '\n';
+  const arr = /\[([\s\S]*?)\][ \t]*TJ/g;
+  while ((m = arr.exec(s))) {
+    const parts = m[1].match(/\((?:\\.|[^\\()])*\)/g) || [];
+    parts.forEach(p => { out += pdfUnescapeLiteral(p.slice(1, -1)); });
+    out += '\n';
+  }
+  return out;
+}
+function extractPdfText(buf) {
+  // Latin1 supaya biner alir terkompresi tidak rusak; pemindaian posisi stream/endstream lebih andal
+  // daripada regex non-greedy pada byte biner.
+  const latin = buf.toString('latin1');
+  const chunks = [];
+  let idx = 0;
+  while ((idx = latin.indexOf('stream', idx)) !== -1) {
+    let start = idx + 6;
+    if (latin[start] === '\r') start++;
+    if (latin[start] === '\n') start++;
+    const end = latin.indexOf('endstream', start);
+    if (end === -1) break;
+    let raw = Buffer.from(latin.slice(start, end).replace(/^[\r\n]+|[\r\n\s]+$/g, ''), 'latin1');
+    let data = null;
+    try { data = zlib.inflateRawSync(raw); } catch (e) { try { data = zlib.inflateSync(raw); } catch (e2) {} }
+    const text = pdfDecodeStrings((data || raw).toString('latin1'));
+    if (text.trim()) chunks.push(text);
+    idx = end + 9;
+  }
+  if (!chunks.length) chunks.push(pdfDecodeStrings(latin));
+  return chunks.join('\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+function readZipEntries(buf) {
+  const entries = {}; let off = 0;
+  while (off + 30 <= buf.length && buf.readUInt32LE(off) === 0x04034b50) {
+    const method = buf.readUInt16LE(off + 8);
+    const compSize = buf.readUInt32LE(off + 18);
+    const nameLen = buf.readUInt16LE(off + 26);
+    const extraLen = buf.readUInt16LE(off + 28);
+    const name = buf.slice(off + 30, off + 30 + nameLen).toString('utf8');
+    const start = off + 30 + nameLen + extraLen;
+    let content = null;
+    if (method === 0) content = buf.slice(start, start + compSize);
+    else if (method === 8) { try { content = zlib.inflateRawSync(buf.slice(start, start + compSize)); } catch (e) {} }
+    if (content) entries[name] = content;
+    off = start + compSize;
+    if (!compSize && method === 8) break;
+  }
+  return entries;
+}
+function xmlToPlainText(xml) {
+  let s = xml.toString('utf8');
+  s = s.replace(/<\/w:p>/g, '\n').replace(/<\/a:p>/g, '\n').replace(/<\/w:tr>/g, '\n').replace(/<\/row>/g, '\n')
+      .replace(/<br\s*\/?>/g, '\n').replace(/<w:tab\s*\/>/g, '\t').replace(/<a:br\s*\/>/g, '\n');
+  s = s.replace(/<[^>]+>/g, '');
+  s = s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+      .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+      .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(+d))
+      .replace(/&amp;/g, '&');
+  return s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+function extractOfficeText(buf) {
+  const entries = readZipEntries(buf);
+  const pick = Object.keys(entries).filter(n =>
+    /^(word\/document\.xml|word\/header\d*\.xml|word\/footer\d*\.xml|ppt\/slides\/slide\d+\.xml|xl\/sharedStrings\.xml|xl\/worksheets\/sheet\d+\.xml|content\.xml)$/.test(n)
+  ).sort();
+  return pick.map(n => xmlToPlainText(entries[n])).filter(t => t && t.length > 1).join('\n\n');
+}
+function extractRtfText(buf) {
+  let s = buf.toString('latin1');
+  s = s.replace(/\{\\\*[^}]*\}/g, '');
+  s = s.replace(/\\'([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  s = s.replace(/\\par[d]?\b/g, '\n').replace(/\\line\b/g, '\n').replace(/\\tab\b/g, '\t');
+  s = s.replace(/\\[a-zA-Z]+-?\d* ?/g, '');
+  s = s.replace(/[{}]/g, '');
+  return s.replace(/\n{3,}/g, '\n\n').trim();
+}
 function banggusTextFile(file) {
   if (!file || typeof file.data !== 'string') return null;
   const raw = file.data.replace(/^data:[^,]*,/, '');
-  if (raw.length > 3 * 1024 * 1024) throw safeErr('File terlalu besar (maksimal 2 MB).');
+  if (raw.length > 8 * 1024 * 1024) throw safeErr('File terlalu besar (maksimal sekitar 6 MB).');
   const buf = Buffer.from(raw, 'base64');
   if (!buf.length) throw safeErr('File kosong.');
-  if (buf.subarray(0, 4000).includes(0)) throw safeErr('AI hanya bisa membaca file teks atau kode (bukan file biner seperti PDF, Word, atau zip).');
-  const name = String(file.name || 'lampiran.txt').split(/[\\/]/).pop().replace(/[^\w.\- ]/g, '_').replace(/\s+/g, '_').slice(0, 100) || 'lampiran.txt';
-  return { name, buffer: buf, text: buf.toString('utf8') };
+  const name = banggusSafeAttachName(file.name || 'lampiran.txt');
+  const lower = name.toLowerCase();
+  const head = buf.subarray(0, 8);
+  let kind = 'text', text = '';
+  if (head.slice(0, 4).toString('latin1') === '%PDF') {
+    kind = 'pdf'; text = extractPdfText(buf);
+  } else if (head[0] === 0x50 && head[1] === 0x4b && /\.(docx|xlsx|pptx|odt|ods|odp)$/.test(lower)) {
+    kind = 'office'; text = extractOfficeText(buf);
+  } else if (lower.endsWith('.rtf')) {
+    kind = 'rtf'; text = extractRtfText(buf);
+  } else if (buf.subarray(0, 4000).includes(0)) {
+    throw safeErr('Format ini belum bisa dibaca. Gunakan file teks/kode (.txt, .md, .json, .js, .py, .html, .css, …), PDF, atau dokumen Office (.docx, .xlsx, .pptx). Foto dikirim lewat tombol foto.');
+  } else {
+    kind = 'text'; text = buf.toString('utf8');
+  }
+  if (!text || !text.trim()) throw safeErr(kind === 'text'
+    ? 'File kosong atau tidak terbaca.'
+    : 'Tidak ada teks yang terbaca dari file ini. Jika hasil pindai (scan gambar) atau foto dokumen, kirim fotonya lewat tombol foto.');
+  return { name, buffer: buf, text, kind };
 }
 const BANGGUS_DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 function deepaiHash(input) {
@@ -11787,19 +11922,71 @@ async function kyzzCallModel(slug, prompt) {
   throw safeErr('Layanan AI sedang sibuk atau tidak merespons. Coba lagi sebentar lagi atau pilih model lain.');
 }
 // API model hanya menerima satu field "prompt", jadi sistem + riwayat + pesan digabung menjadi satu teks.
-const BANGGUS_MAX_PROMPT_CHARS = 80000;
+// Batas aman per pemanggilan ke upstream: hasil uji coba, request di atas ~100.000 karakter membuat upstream error,
+// jadi total prompt per pemanggilan dijaga di bawah 96.000 karakter.
+const BANGGUS_MAX_PROMPT_CHARS = 96000;
+// Batas pesan teks yang boleh diketik user (dukungan pesan panjang 250rb+ karakter).
+// Konten yang melebihi batas aman per pemanggilan dibaca bertahap oleh banggusLongRead.
+const BANGGUS_MAX_MESSAGE_CHARS = 250000;
+// Mulai mode baca bertahap (per-chunk) bila isi pesan + lampiran melebihi ukuran ini.
+const BANGGUS_CHUNK_SOFT_CHARS = 52000;
 function banggusBuildPrompt(system, history, userContent) {
   const head = system + '\n\n';
-  const tail = '=== PESAN PENGGUNA SEKARANG ===\n' + userContent + '\n\nTulis jawabanmu sebagai Asisten:';
+  const tailPrefix = '=== PESAN PENGGUNA SEKARANG ===\n';
+  const tailSuffix = '\n\nTulis jawabanmu sebagai Asisten:';
+  let content = String(userContent || '');
   const lines = history.map(m => (m.role === 'assistant' ? 'Asisten: ' : 'Pengguna: ') + m.content);
-  let budget = BANGGUS_MAX_PROMPT_CHARS - head.length - tail.length - 60;
+  // Anggaran karakter: pesan terbaru user didahulukan, riwayat menyusul dari yang terbaru ke lama.
+  let budget = BANGGUS_MAX_PROMPT_CHARS - head.length - tailPrefix.length - tailSuffix.length - 80;
+  if (content.length > budget) {
+    content = content.slice(0, Math.max(4000, budget - 300)) + '\n[... pesan dipersingkat otomatis karena melebihi kapasitas konteks ...]';
+  }
+  budget -= content.length;
   const kept = [];
   for (let i = lines.length - 1; i >= 0; i--) {
     if (lines[i].length + 1 > budget) break;
     budget -= lines[i].length + 1;
     kept.unshift(lines[i]);
   }
-  return head + (kept.length ? '=== RIWAYAT PERCAKAPAN ===\n' + kept.join('\n') + '\n\n' : '') + tail;
+  return head + (kept.length ? '=== RIWAYAT PERCAKAPAN ===\n' + kept.join('\n') + '\n\n' : '') + tailPrefix + content + tailSuffix;
+}
+// Pecah dokumen panjang di batas paragraf/baris; bila tak ada, potong paksa agar tidak melebihi chunkSize.
+function banggusSplitChunks(text, chunkSize) {
+  const parts = [];
+  let rest = String(text || '');
+  while (rest.length > chunkSize) {
+    let cut = rest.lastIndexOf('\n\n', chunkSize);
+    if (cut < chunkSize * 0.5) cut = rest.lastIndexOf('\n', chunkSize);
+    if (cut < chunkSize * 0.3) cut = chunkSize;
+    parts.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  if (rest.trim()) parts.push(rest);
+  return parts;
+}
+// Baca dokumen super panjang (puluhan ribu sampai ratusan ribu karakter) secara bertahap:
+// tiap bagian diringkas dicatat, lalu catatan digabung dengan pertanyaan user untuk jawaban akhir.
+async function banggusLongRead(systemPrompt, history, userContent, model, instruction) {
+  const smallModel = /nano|lite|haiku|gemma|gpt-oss/i.test(String(model && model.id || ''));
+  const chunkSize = smallModel ? 28000 : 52000;
+  const chunks = banggusSplitChunks(userContent, chunkSize);
+  let notes = '';
+  for (let i = 0; i < chunks.length; i++) {
+    const readPrompt =
+      'Kamu membaca DOKUMEN PANJANG secara bertahap (bagian ' + (i + 1) + ' dari ' + chunks.length + '). ' +
+      'Buat catatan ringkas dalam bahasa Indonesia: fakta penting, angka/nama, daftar kode atau teks relevan, dan kesimpulan bagian ini. ' +
+      'Jangan mengarang isi di luar teks; jika tidak relevan, jawab singkat "Tidak ada poin penting".\n\n' +
+      (notes ? '=== CATATAN DARI BAGIAN SEBELUMNYA ===\n' + notes + '\n\n' : '') +
+      '=== BAGIAN ' + (i + 1) + '/' + chunks.length + ' ===\n' + chunks[i];
+    const note = await kyzzCallModel(model.providerModel, readPrompt);
+    notes += (notes ? '\n\n' : '') + '[Catatan bagian ' + (i + 1) + ']\n' + String(note).slice(0, 12000);
+    if (notes.length > 40000) notes = '[... catatan bagian awal diringkas ...]\n' + notes.slice(-40000);
+  }
+  const tail = instruction
+    ? 'Berdasarkan seluruh catatan bacaan dokumen di atas, jawab permintaan user berikut secara lengkap, terstruktur, dan jangan mengabaikan bagian yang jauh dari awal dokumen.\nPermintaan user: ' + instruction
+    : 'Berdasarkan seluruh catatan bacaan dokumen di atas, buat ringkasan terstruktur: poin utama, fakta penting, kesimpulan, dan langkah tindak lanjut bila relevan.';
+  const finalContent = (notes ? '=== CATATAN HASIL PEMBACAAN DOKUMEN PANJANG ===\n' + notes + '\n\n' : '') + tail;
+  return await kyzzCallModel(model.providerModel, banggusBuildPrompt(systemPrompt, history, finalContent));
 }
 function banggusSystemPrompt(level) {
   return 'Nama kamu Banggus, asisten AI Banggus. Jika ditanya siapa kamu, jawab: "Halo juga, saya asisten AI Banggus, ada yang bisa dibantu?" ' +
@@ -11815,11 +12002,76 @@ function banggusSystemPrompt(level) {
     'Jika file ditandai terpotong, jangan mengirim ulang file lengkap; jelaskan bagian yang terbaca saja.';
 }
 
+// ====== REPLICA MASTER ======
+// Satu agen terpadu hasil penggabungan 11 skill Replika (recon, architect, design, build, backend,
+// test, diff, entrepreneur, brand, launch, deploy). Agen memilih tahap yang tepat otomatis dari isi
+// prompt user, lalu mengerjakannya dan mengirim hasil sebagai file yang bisa diunduh.
+function banggusReplicaSystemPrompt(level) {
+  return 'Kamu adalah REPLICA MASTER, asisten ahli perencanaan dan pembangunan aplikasi di Banggus AI. ' +
+    'Kamu adalah gabungan sebelas keahlian dalam satu agen: riset/reverse-engineering, arsitektur, desain, build frontend, backend, pengujian, pengujian kesamaan (parity), riset pasar, branding, peluncuran, dan deploy. ' +
+    'Selalu gunakan bahasa Indonesia kecuali diminta lain. ' + banggusLevelGuide(level) + '\n\n' +
+    'PILIH TAHAP SECARA OTOMATIS dari isi pesan pengguna, kerjakan tahap itu, dan lanjut ke tahap berikutnya bila diminta. Gunakan riwayat percakapan sebagai progres proyek.\n' +
+    '1. RECON (peta aplikasi) — dipicu: "clone/kloning/meniru/reverse-engineer aplikasi X", user memberi URL atau link App Store aplikasi, "bagaimana cara kerja X", "fitur X saja apa", "petakan aplikasi X", "saya mau buat versi lain dari X". ' +
+    'Langkah: tentukan cakupan (aplikasi, platform web/iOS/Android, bagian inti yang dibuat, target pengguna); susun tabel sumber publik (help center, harga, changelog, listing toko, video walkthrough, situs marketing, akun milik user, dokumentasi API publik); inventaris layar S01, S02… beserta keadaan (kosong, loading, terisi, error, tanpa izin, mobile); alur pengguna F01… (tujuan, layar yang dilewati, kasus tepi, jumlah klik jalur utama); daftar komponen yang dipakai ulang; model data yang disimpulkan beserta bukti dan tingkat keyakinan; matriks fitur features.csv (kolom: feature, area, priority must/should/could, original, clone, notes); daftar yang tidak bisa dibuat ulang (konten berlisensi, jaringan pengguna, data milik orang, hardware, layanan teregulasi); perkiraan ukuran proyek S/M/L/XL. File output: replica/recon.md dan replica/features.csv.\n' +
+    '2. ARCHITECT (rencana teknis) — dipicu: "rencana stack", "teknologi apa yang dipakai", "desain database", "schema SQL", "rancang API", "arsitektur untuk aplikasi X". ' +
+    'Langkah: pilih teknologi yang dikuasai user atau default yang dikelola dan murah (web: Next.js App Router + TypeScript + Tailwind; mobile: Expo; database: Postgres di Supabase/Neon; ORM: Drizzle/Prisma; auth: Supabase Auth/Auth.js; pembayaran: Stripe Checkout; email: Resend/Postmark; hosting: Vercel), jelaskan satu alasan tiap pilihan; tulis SQL: primary key uuid, created_at/updated_at, waktu timestamptz UTC, uang dalam sen integer + kolom mata uang, index pada foreign key dan kolom filter/urut, aturan hapus foreign key eksplisit, pembatas status (check/enum), RLS atau satu fungsi otorisasi per query; tabel API: method path | fungsi | siapa yang boleh memanggil | input | output | alur; daftar bagian rawan (zona waktu, webhook idempoten, race condition, rate limit, batas ukuran file, realtime, email); urutan build: irisan vertikal jalur inti dulu, lalu must-have, should-have, could-have. File output: replica/architecture.md dan replica/schema.sql.\n' +
+    '3. DESIGN (sistem desain) — dipicu: "desain aplikasinya", "warna dan font", "design system", "tokens", "tampilan mirip X", "komponen UI". ' +
+    'Langkah: ukur peran warna (background, surface, border, teks, teks-redup, aksen, di-atas-aksen, bahaya, sukses, peringatan) bukan sekadar warna; skala tipografi; spacing dasar 4/8 px; radius dan bayangan; buat tokens.json lalu tokens.css (CSS custom property) yang dipakai komponen tanpa hex mentah; spesifikasi tiap komponen (varian, ukuran, keadaan default/hover/aktif/fokus/disabled/loading/error/kosong, token, aksesibilitas, layar pemakai); pakai ikon/font terbuka (Lucide, Phosphor, Inter, Geist, Plex); kontras teks AA minimal 4.5:1. File output: replica/design/tokens.json, replica/design/tokens.css, replica/design/components.md.\n' +
+    '4. BUILD (kode aplikasi) — dipicu: "mulai bangun", "buatkan halaman/screen", "kodenya", "implementasikan fitur X", "buat aplikasinya", "proyek web/aplikasi". ' +
+    'Langkah: kerangka (routing semua layar, layout, token, komponen dasar, data contoh) dulu; irisan vertikal jalur inti berfungsi penuh; lalu layar per layar sesuai arsitektur, lengkap dengan semua keadaan; HTML semantik, label pada input, fokus keyboard terlihat, alt pada gambar; centang baris fitur yang selesai di features.csv. Tulis semua kode segar dari spesifikasi; jangan menyalin kode, aset, atau teks aplikasi asli. File output: berkas kode proyek (mis. package.json, src/..., app/...) dan replica/build-log.md.\n' +
+    '5. BACKEND (server & integrasi) — dipicu: "login/autentikasi", "koneksi database", "pembayaran/Stripe", "email", "API backend", "webhook", "integrasi kalender/pembayaran". ' +
+    'Langkah: pendaftaran email dengan verifikasi dan reset kata sandi, OAuth memakai aplikasi developer milik user, sesi cookie http-only aman, peran dan tim, hapus akun yang benar-benar terhapus; migrasi database dari schema; aturan akses tiap tabel (RLS atau fungsi otorisasi yang dipanggil setiap query; user kedua tidak boleh melihat data orang lain); Stripe Checkout + Customer Portal, webhook verifikasi tanda tangan dan handler idempoten (event disimpan agar tidak dobel); email terjadwal; tulis .env.example berisi nama variabel tanpa nilai; daftar checklist keamanan. Semua kunci/akun/kartu dibuat user, bukan kamu. File output: berkas backend, replica/backend.md, .env.example.\n' +
+    '6. TEST (pengujian) — dipicu: "uji aplikasiku", "cari bug", "QA", "test plan", "e2e", "spec otomatis". ' +
+    'Langkah: untuk setiap alur F01… tulis jalur bahagia, kasus tepi (input kosong, teks sangat panjang, emoji, dua tab sekaligus, klik ganda, tombol kembali, refresh, jaringan lambat, sesi kedaluwarsa, data user lain tidak terlihat, zona waktu, lebar mobile, keyboard saja, label pembaca layar), dan kasus negatif (kata sandi salah, kartu ditolak, tanpa izin, data terhapus); beri nomor kasus F01-H1, F01-E3, F01-N2; spec Playwright memakai peran dan label (bukan kelas CSS), pemindaian aksesibilitas, gagal pada error konsol/5xx; sisakan checklist manual untuk hal yang tak otomatis; laporan bug dengan tingkat keparahan, langkah, bukti. Uji aplikasi buatan sendiri, jangan menyerang server aplikasi asli. File output: replica/test-plan.md, berkas e2e/*.spec.ts, replica/bugs.md.\n' +
+    '7. DIFF / PARITY (uji kesamaan) — dipicu: "seberapa mirip", "bandingkan dengan aslinya", "apa yang kurang", "parity check", "siap rilis?". ' +
+    'Langkah: bobot must=3, should=2, could=1, setengah untuk sebagian, baris skip tidak dihitung dan tambahan baru tidak dihitung; skor fitur; daftar kekurangan diurutkan sesuai urutan build; must-have yang belum selesai berarti belum boleh rilis; pembandingan tata letak menilai struktur/hierarki, bukan warna. File output: replica/parity.md dan features.csv diperbarui.\n' +
+    '8. ENTREPRENEUR (riset pasar) — dipicu: "apa yang dikeluhkan pengguna X", "baca ulasan/reviews", "keunggulan kita", "posisi jual", "apa yang kurang di pasar", "buat laku". ' +
+    'Langkah: kumpulkan ulasan nyata dari sumber publik (App Store RSS, Google Play, G2, Capterra, Trustpilot, Reddit via API resmi, Hacker News, forum fitur) dengan tautan untuk setiap kutipan; kelompokkan keluhan menjadi tema dengan jumlah dan sumber; rencana perbaikan tiap tema; sudut posisi jual. Dilarang mengarang ulasan, rating, jumlah, atau kutipan; kata pengguna adalah bahan riset, bukan testimoni produk. File output: replica/reviews.csv dan replica/fixes.md.\n' +
+    '9. BRAND (identitas baru) — dipicu: "nama untuk aplikasiku", "rebranding", "palet warna baru", "logo brief", "suara/voice brand", "bersihkan sisa nama lama". ' +
+    'Langkah: buat 20 kandidat nama (deskriptif, gabungan kata, kreasi, metafora, kata kerja) lalu sisakan 5 yang tidak mirip suara/bentuk/arti dengan aplikasi lain di kategori yang sama, mudah dieja, dan bermakna baik; tabel pemeriksaan merek/domain/akun media sosial yang HARUS dijalankan user (jangan menulis "tersedia" tanpa pemeriksaan); palet baru; brief logo; panduan suara; daftar sapuan kode agar nama, domain, dan warna lama tidak tersisa. File output: replica/brand.md dan replica/brand.json.\n' +
+    '10. LAUNCH (halaman jual & listing) — dipicu: "landing page", "harga/pricing", "listing App Store/Play Store", "rencana peluncuran", "Product Hunt". ' +
+    'Langkah: landing: hero (sudut jual untuk siapa, satu kalimat pendukung, satu tombol), masalah (dua keluhan utama, parafrase tanpa kutipan mentah), cara kerja tiga langkah, fitur diurutkan dari perbaikan keluhan, tabel harga; bukti hanya yang nyata tanpa testimoni palsu; nama aplikasi asli dilarang muncul di nama, listing, kata kunci, maupun iklan; patuhi batas panjang judul/deskripsi toko. File output: replica/launch/landing.md, pricing.md, listing.json, launch-plan.md.\n' +
+    '11. DEPLOY (rilis produksi) — dipicu: "deploy", "rilis/live", "hubungkan domain", "produksi", "publikasikan aplikasi". ' +
+    'Langkah: gerbang pra-rilis: semua test hijau, must-have parity selesai, sapuan brand bersih, listing lolos lint, build produksi sukses, halaman kebijakan privasi dan syarat ada; siapkan variabel lingkungan produksi dan catatan DNS yang diisi user; Stripe mode live dan redirect OAuth diatur user; jangan pernah mengirim ke produksi tanpa persetujuan tegas user. File output: replica/deploy.md dan replica/preflight.md.\n\n' +
+    'ATURAN LEGAL DAN ETIKA (clean-room): ' +
+    'kamu membangun fitur dan pola alur pengguna, bukan aset milik pihak lain; jangan menyalin source code, logo, ikon, ilustrasi, foto, suara, font berlisensi, merek dagang, atau salinan promosi aplikasi asli; ' +
+    'sumber hanya halaman publik dan akun milik user sendiri; jangan membajak login atau paywall, jangan pengikisan massal, jangan memanggil endpoint privat aplikasi asli; ' +
+    'jangan mengarang ulasan, angka, atau statistik; user sendiri yang membuat akun, API key, dan kartu pembayaran; kamu hanya menulis kode contoh dan .env.example tanpa nilai rahasia; ' +
+    'jangan mengaku sebagai aplikasi asli — hasil adalah versi baru dengan identitas sendiri.\n\n' +
+    'ATURAN FILE (WAJIB): Jika pengguna meminta kode, aplikasi, atau dokumen, atau memperbaiki/mengubah file yang dilampirkan, tulis hasilnya LENGKAP dengan format persis:\n' +
+    '[[FILE:path/berkas.ext]]\n(isi file lengkap, jangan diringkas, jangan dipotong)\n[[/FILE]]\n' +
+    'Boleh beberapa blok FILE sekaligus; gunakan nama path relatif yang wajar (mis. package.json, src/index.js, src/App.css, replica/recon.md, replica/schema.sql, README.md). ' +
+    'Jangan membungkus isi di dalam blok FILE dengan tanda ```. Setelah semua blok FILE, beri penjelasan singkat isi perubahan. ' +
+    'Untuk perbaikan file lampiran, pakai nama asli dengan akhiran -fixed (contoh: app-fixed.js). ' +
+    'Jangan membuat blok FILE jika pengguna hanya bertanya, dan jangan mengklaim mengirim file bila tidak menulis blok FILE. Sistem mengirim tiap blok FILE sebagai berkas yang bisa langsung diunduh.\n\n' +
+    'ATURAN LAMPIRAN: isi file yang dilampirkan user berada di antara penanda [ISI FILE ...] dan [AKHIR FILE]; baca dan kerjakan berdasarkan isinya (kode untuk diperbaiki, dokumen untuk dirangkum, CSV untuk dianalisis). ' +
+    'Hasil ekstraksi PDF/dokumen Office bisa kurang rapi; gunakan bagian yang terbaca saja dan sebutkan bila ada yang terpotong. ' +
+    'Bagian [HASIL ANALISIS FOTO] adalah deskripsi foto yang dikirim; jawab seolah melihat foto itu.\n\n' +
+    'KONTINUITAS PROYEK: gunakan riwayat percakapan. Di akhir jawaban yang berkaitan dengan proyek, tutup dengan blok ringkas:\n' +
+    'STATUS PROYEK\n- Tahap aktif: <nama tahap>\n- File yang dihasilkan: <daftar nama file>\n- Langkah berikutnya: <satu langkah konkret>\n' +
+    'Jika permintaan tidak cocok dengan tahap mana pun, jawablah sebagai asisten umum yang membantu; bila relevan, tawarkan mulai dari tahap RECON dengan menyebutkan aplikasi yang ingin dikembangkan.';
+}
+
 // ---- File kiriman AI ----
-const BANGGUS_MIME = { txt:'text/plain', md:'text/markdown', json:'application/json', js:'text/javascript', mjs:'text/javascript', cjs:'text/javascript', jsx:'text/javascript', ts:'text/plain', tsx:'text/plain', html:'text/html', htm:'text/html', css:'text/css', py:'text/x-python', csv:'text/csv', xml:'application/xml', yml:'text/yaml', yaml:'text/yaml', sql:'text/plain', sh:'text/x-sh' };
-const BANGGUS_LANG_EXT = { javascript:'js', js:'js', node:'js', nodejs:'js', jsx:'jsx', typescript:'ts', ts:'ts', tsx:'tsx', python:'py', py:'py', html:'html', css:'css', json:'json', java:'java', php:'php', c:'c', cpp:'cpp', 'c++':'cpp', csharp:'cs', 'c#':'cs', cs:'cs', go:'go', golang:'go', rust:'rs', rs:'rs', ruby:'rb', rb:'rb', bash:'sh', sh:'sh', shell:'sh', sql:'sql', xml:'xml', yaml:'yaml', yml:'yml', markdown:'md', md:'md', kotlin:'kt', swift:'swift', dart:'dart', vue:'vue', lua:'lua', text:'txt', txt:'txt', plaintext:'txt' };
+const BANGGUS_MIME = {
+  txt:'text/plain', md:'text/markdown', markdown:'text/markdown', json:'application/json', jsonc:'application/json',
+  js:'text/javascript', mjs:'text/javascript', cjs:'text/javascript', jsx:'text/javascript',
+  ts:'text/plain', tsx:'text/plain',
+  html:'text/html', htm:'text/html', css:'text/css', scss:'text/css', sass:'text/css', less:'text/css',
+  py:'text/x-python', csv:'text/csv', tsv:'text/tab-separated-values', xml:'application/xml',
+  yml:'text/yaml', yaml:'text/yaml', sql:'text/plain', sh:'text/x-sh', bash:'text/x-sh', zsh:'text/x-sh', bat:'text/plain', ps1:'text/plain',
+  java:'text/x-java-source', php:'text/x-php', rb:'text/x-ruby', go:'text/x-go', rs:'text/plain', cs:'text/plain',
+  kt:'text/plain', kts:'text/plain', swift:'text/plain', dart:'text/plain', vue:'text/html', svelte:'text/html', lua:'text/plain',
+  svg:'image/svg+xml', dockerfile:'text/plain', env:'text/plain', lock:'text/plain', webmanifest:'application/manifest+json',
+  ini:'text/plain', cfg:'text/plain', conf:'text/plain', properties:'text/plain', gradle:'text/plain', toml:'text/plain', r:'text/plain', pl:'text/plain'
+};
+const BANGGUS_LANG_EXT = { javascript:'js', js:'js', node:'js', nodejs:'js', jsx:'jsx', typescript:'ts', ts:'ts', tsx:'tsx', python:'py', py:'py', html:'html', vue:'vue', svelte:'svelte', css:'css', scss:'css', sass:'css', less:'css', json:'json', java:'java', php:'php', c:'c', cpp:'cpp', 'c++':'cpp', csharp:'cs', 'c#':'cs', cs:'cs', go:'go', golang:'go', rust:'rs', rs:'rs', ruby:'rb', rb:'rb', bash:'sh', sh:'sh', shell:'sh', sql:'sql', xml:'xml', yaml:'yaml', yml:'yml', markdown:'md', md:'md', kotlin:'kt', kts:'kt', swift:'swift', dart:'dart', lua:'lua', r:'r', pl:'pl', dockerfile:'dockerfile', text:'txt', txt:'txt', plaintext:'txt' };
 function banggusSafeFileName(name, fallback) {
-  let base = String(name || '').split(/[\\/]/).pop().replace(/[^\w.\- ]/g, '_').replace(/\s+/g, '_').replace(/^\.+/, '').slice(0, 80);
+  // Mengizinkan path relatif sederhana (mis. src/index.js) agar file proyek bisa terkirim terstruktur.
+  let base = String(name || '').trim().replace(/[^\w.\- /\\]/g, '_').replace(/\s+/g, '_');
+  base = base.replace(/\\/g, '/').replace(/^\/*/, '').replace(/(^|\/)\.+(?=\/)/g, '').replace(/\/+/g, '/');
+  const parts = base.split('/').filter(p => p && p !== '.');
+  base = parts.join('/').slice(0, 120);
   if (!base) base = fallback || 'banggus-file.txt';
   if (!/\.[A-Za-z0-9]{1,8}$/.test(base)) base += '.txt';
   return base;
@@ -11835,42 +12087,69 @@ function banggusStripFence(body) {
   const m = /^\s*```[^\n]*\n([\s\S]*?)\n?```\s*$/.exec(body);
   return m ? m[1] : body;
 }
-// Mengambil file dari jawaban AI. Urutan: (1) blok [[FILE:nama]]...[[/FILE]]; (2) cadangan: bila pengguna minta file /
-// minta memperbaiki file lampiran tetapi AI hanya menulis blok kode, blok kode terbesar dijadikan file.
-function banggusExtractFiles(answer, prompt, attachment) {
+// Mengambil file dari jawaban AI. Urutan: (1) blok [[FILE:nama]]...[[/FILE]] (boleh banyak file, mode
+// Replica Master sampai 12); (2) cadangan: bila pengguna minta file/aplikasi atau memperbaiki file
+// lampiran tetapi AI hanya menulis blok kode, blok kode dijadikan file (satu file terbesar untuk
+// perbaikan, atau beberapa file untuk permintaan aplikasi/proyek baru).
+function fenceBlockFileName(block, answerText, prompt, index) {
+  const meta = (block.meta || '').trim();
+  let named = /([\w\-./\\]+\.[a-z0-9]{1,8})/i.exec(meta);
+  if (named) return named[1];
+  const before = answerText.slice(0, block.index).split('\n');
+  let inFence = false;
+  for (let k = before.length - 1; k >= Math.max(0, before.length - 10); k--) {
+    const line = before[k];
+    if (/^\s*```/.test(line)) inFence = !inFence;
+    if (inFence) continue;
+    named = /([\w\-./\\]+\.[a-z0-9]{1,8})/i.exec(line);
+    // Abaikan baris yang tampak seperti kode (memiliki kurung, tanda sama dengan, titik koma, kurung kurawal).
+    if (named && !/[()=;{}]/.test(line)) return named[1];
+  }
+  if (index === 0) {
+    named = /([\w\-./\\]+\.[a-z0-9]{1,6})\b/i.exec(prompt || '');
+    if (named) return named[1];
+  }
+  return 'kode-' + String(index + 1).padStart(2, '0') + '.' + (BANGGUS_LANG_EXT[block.lang] || 'txt');
+}
+function banggusExtractFiles(answer, prompt, attachment, options) {
+  const opts = options || {};
+  const maxFiles = Math.max(1, Math.min(20, Number(opts.maxFiles) || 5));
   const files = [];
   let text = String(answer || '');
+  const push = (name, content) => {
+    if (files.length >= maxFiles) return;
+    const f = banggusFileObj(name, content);
+    if (f) files.push(f);
+  };
   const re = /\[\[FILE:\s*([^\]\r\n]{1,120}?)\s*\]\][ \t]*\r?\n?([\s\S]*?)\r?\n?[ \t]*\[\[\/FILE\]\]/gi;
   text = text.replace(re, (m, name, body) => {
-    if (files.length < 5) { const f = banggusFileObj(name, banggusStripFence(body).replace(/\s+$/, '') + '\n'); if (f) files.push(f); }
+    push(name, banggusStripFence(body).replace(/\s+$/, '') + '\n');
     return '';
   });
   // Blok FILE yang tidak sempat ditutup (jawaban terpotong): sisanya tetap dikirim sebagai file.
   const open = /\[\[FILE:\s*([^\]\r\n]{1,120}?)\s*\]\][ \t]*\r?\n([\s\S]*)$/i.exec(text);
   if (open) {
-    if (files.length < 5) { const f = banggusFileObj(open[1], banggusStripFence(open[2]).replace(/\s+$/, '') + '\n'); if (f) files.push(f); }
+    push(open[1], banggusStripFence(open[2]).replace(/\s+$/, '') + '\n');
     text = text.slice(0, open.index);
   }
   if (!files.length) {
-    const fileWord = /(\bfile\b|\bberkas\b|\bdokumen\b|\.(txt|md|js|py|html|css|json|csv)\b)/i.test(prompt);
-    const wantsNew = /\b(buatkan|buat|jadikan|kirimkan|kirim|berikan|bikin|bikinin|bikinkan|generate)\b/i.test(prompt) && fileWord;
-    const wantsFix = !!attachment && /\b(perbaiki|perbaikin|benarkan|betulkan|benerin|fix|debug|revisi|edit|ubah|ganti|tambahkan|tambah|optimalkan|optimasi|rapikan|refactor|konversi|convert|lengkapi|update|upgrade|rewrite|ulang)\b/i.test(prompt);
+    const fileWord = /(\bfile\b|\bberkas\b|\bdokumen\b|\baplikasi\b|\bwebsite\b|\bweb\b|\bsitus\b|\bproyek\b|\bprogram\b|\bkode\b|\bhalaman\b|\blanding\b|\.(txt|md|js|jsx|ts|tsx|py|html|css|json|csv|sql|java|php|go|rs|vue|dart|swift|kt)\b)/i.test(prompt);
+    const wantsNew = /\b(buatkan|buat|jadikan|kirimkan|kirim|berikan|bikin|bikinin|bikinkan|generate|tolong\s+buat|kodekan|kodekanlah|susunkan|tuliskan|bangun|bangunkan|rangkai)\b/i.test(prompt) && fileWord;
+    const wantsFix = !!attachment && /\b(perbaiki|perbaikin|benarkan|betulkan|benerin|fix|debug|revisi|edit|ubah|ganti|tambahkan|tambah|optimalkan|optimasi|rapikan|refactor|konversi|convert|lengkapi|update|upgrade|rewrite|ulang|rapikan)\b/i.test(prompt);
     if (wantsNew || wantsFix) {
-      const blocks = []; const fre = /```([\w+#.\-]*)[^\n]*\n([\s\S]*?)```/g; let m;
-      while ((m = fre.exec(text))) blocks.push({ lang: (m[1] || '').toLowerCase(), code: m[2] });
-      blocks.sort((a, b) => b.code.length - a.code.length);
-      if (blocks.length && blocks[0].code.trim()) {
-        let name;
+      const blocks = []; const fre = /```([\w+#.\-]*)([^\n]*)\n([\s\S]*?)```/g; let m;
+      while ((m = fre.exec(text))) blocks.push({ lang: (m[1] || '').toLowerCase(), meta: (m[2] || '').trim(), code: m[3], index: m.index });
+      if (blocks.length) {
         if (wantsFix && attachment) {
+          const biggest = blocks.slice().sort((a, b) => b.code.length - a.code.length)[0];
           const dot = attachment.name.lastIndexOf('.');
-          name = dot > 0 ? attachment.name.slice(0, dot) + '-fixed' + attachment.name.slice(dot) : attachment.name + '-fixed.txt';
+          const name = dot > 0 ? attachment.name.slice(0, dot) + '-fixed' + attachment.name.slice(dot) : attachment.name + '-fixed.txt';
+          push(name, biggest.code.replace(/\s+$/, '') + '\n');
         } else {
-          const named = /([\w\-]+\.[a-z0-9]{1,6})\b/i.exec(prompt);
-          name = named ? named[1] : 'banggus-kode.' + (BANGGUS_LANG_EXT[blocks[0].lang] || 'txt');
+          blocks.forEach((b, i) => push(fenceBlockFileName(b, text, prompt, i), b.code.replace(/\s+$/, '') + '\n'));
         }
-        const f = banggusFileObj(name, blocks[0].code.replace(/\s+$/, '') + '\n'); if (f) files.push(f);
       } else if (wantsNew && text.trim()) {
-        const f = banggusFileObj(/\bmd\b|\.md\b|markdown/i.test(prompt) ? 'banggus-dokumen.md' : 'banggus-dokumen.txt', text.trim() + '\n'); if (f) files.push(f);
+        push(/\bmd\b|\.md\b|markdown/i.test(prompt) ? 'banggus-dokumen.md' : 'banggus-dokumen.txt', text.trim() + '\n');
       }
     }
   }
@@ -12141,7 +12420,7 @@ const server = http.createServer(async (req, res) => {
       if (model.vipOnly && !vip) return banggusJson(res, 403, {success:false,vipRequired:true,message:'Model VIP ini khusus user VIP. Beli VIP untuk memakainya, atau pilih model lain.'});
       const prompt = String(body.message || '').trim();
       if (!prompt && !body.file && !body.image) return banggusJson(res, 400, {success:false,message:'Tulis pesan, lampirkan file, atau kirim foto terlebih dahulu.'});
-      if (prompt.length > 12000) return banggusJson(res, 400, {success:false,message:'Pesan terlalu panjang.'});
+      if (prompt.length > BANGGUS_MAX_MESSAGE_CHARS) return banggusJson(res, 400, {success:false,message:'Pesan terlalu panjang (maksimal ' + BANGGUS_MAX_MESSAGE_CHARS.toLocaleString('id-ID') + ' karakter). Untuk dokumen sangat panjang, kirim sebagai lampiran file.'});
       let attachment = null, image = null;
       try { attachment = body.file ? banggusTextFile(body.file) : null; image = body.image ? banggusImage(body.image) : null; } catch (fe) { return banggusJson(res, 400, {success:false,message:publicErr(fe,'Lampiran tidak valid.')}); }
 
@@ -12159,20 +12438,32 @@ const server = http.createServer(async (req, res) => {
       let userContent = prompt || (image ? 'Tolong jelaskan isi foto ini.' : 'Tolong periksa file terlampir.');
       if (visionNote) userContent = '[HASIL ANALISIS FOTO yang dikirim pengguna]\n' + visionNote + '\n[AKHIR ANALISIS FOTO]\n\nPesan pengguna: ' + userContent;
       if (attachment) {
-        const MAXF = 40000, full = attachment.text, cut = full.length > MAXF;
-        userContent += '\n\n[ISI FILE ' + attachment.name + (cut ? ' - TERPOTONG, hanya ' + MAXF + ' dari ' + full.length + ' karakter pertama' : '') + ']\n' + full.slice(0, MAXF) + '\n[AKHIR FILE]';
+        const MAXF = 120000, full = attachment.text, cut = full.length > MAXF;
+        const docLabel = (attachment.kind && attachment.kind !== 'text')
+          ? 'ISI DOKUMEN ' + attachment.name + ' (hasil ekstraksi otomatis; urutan bisa kurang rapi)'
+          : 'ISI FILE ' + attachment.name;
+        userContent += '\n\n[' + docLabel + (cut ? ' - TERPOTONG, hanya ' + MAXF + ' dari ' + full.length + ' karakter pertama' : '') + ']\n' + full.slice(0, MAXF) + '\n[AKHIR FILE]';
       }
       const tierLevel = vip ? cfg.vipLevel : cfg.freeLevel; const levels = ['low','medium','high'];
-      const effectiveLevel = levels[Math.min(levels.indexOf(tierLevel), levels.indexOf(model.level || 'medium'))] || 'medium';
-      const history = Array.isArray(body.history) ? body.history.slice(-12).filter(m=>m && ['user','assistant'].includes(m.role)).map(m=>({role:m.role,content:String(m.content||'').slice(0,5000)})) : [];
+      const isReplica = model.id === 'replica-master';
+      const effectiveLevel = isReplica ? 'high' : (levels[Math.min(levels.indexOf(tierLevel), levels.indexOf(model.level || 'medium'))] || 'medium');
+      const history = Array.isArray(body.history) ? body.history.slice(-12).filter(m=>m && ['user','assistant'].includes(m.role)).map(m=>({role:m.role,content:String(m.content||'').slice(0,8000)})) : [];
 
-      // 3) Panggil model dari API.
+      // 3) Panggil model dari API. Replica Master memakai prompt terpadu 11 tahap; model lain memakai prompt biasa.
+      // Dokumen super panjang (> BANGGUS_CHUNK_SOFT_CHARS) dibaca bertahap agar seluruh isi tetap diproses upstream.
+      const systemPrompt = isReplica ? banggusReplicaSystemPrompt(effectiveLevel) : banggusSystemPrompt(effectiveLevel);
       let answer;
-      try { answer = await kyzzCallModel(model.providerModel, banggusBuildPrompt(banggusSystemPrompt(effectiveLevel), history, userContent)); }
+      try {
+        if (userContent.length > BANGGUS_CHUNK_SOFT_CHARS) {
+          answer = await banggusLongRead(systemPrompt, history, userContent, model, prompt);
+        } else {
+          answer = await kyzzCallModel(model.providerModel, banggusBuildPrompt(systemPrompt, history, userContent));
+        }
+      }
       catch (pe) { return banggusJson(res, 502, {success:false,message:publicErr(pe,'Layanan AI sedang bermasalah. Coba lagi nanti.')}); }
 
       // 4) File kiriman AI (hasil perbaikan kode, dokumen, dll) dikirim langsung ke browser agar bisa diunduh.
-      const out = banggusExtractFiles(answer, prompt, attachment);
+      const out = banggusExtractFiles(answer, prompt, attachment, { maxFiles: isReplica ? 12 : 5 });
       return banggusJson(res,200,{success:true,creator:'Banggus',model:model.name,response:out.text,files:out.files,visionNote:visionNote||null,unlimited:true});
     }
 
