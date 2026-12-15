@@ -105,6 +105,15 @@ const SUNTIK_SOSMED_DAILY_LIMIT = 2;
 const CAPCUT_API_URL = 'https://api.izzxd.my.id/api/tools/capcut-pro';
 const CAPCUT_API_KEY = String(process.env.CAPCUT_API_KEY || 'izzxd-i3fvfjr');
 
+// ====== FITUR SVG TO XML ======
+// Mengubah kode SVG (parameter svg) atau URL file .svg (parameter url) menjadi
+// Android Vector Drawable XML via GET https://vamxapi.my.id/api/v1/convert/svg-to-xml.
+// API key dapat dipindahkan ke environment variable SVG_TO_XML_KEY untuk keamanan.
+const SVG_TO_XML_BASE = process.env.SVG_TO_XML_BASE || 'https://vamxapi.my.id';
+const SVG_TO_XML_PATH = process.env.SVG_TO_XML_PATH || '/api/v1/convert/svg-to-xml';
+const SVG_TO_XML_KEY = String(process.env.SVG_TO_XML_KEY || 'vamx_live_ab16f112429f94a1c2bab79257b8a0d7');
+const SVG_TO_XML_TIMEOUT = 60000;
+
 // ====== CLOUDFLARE TURNSTILE ======
 // Dipakai di: Login, Register, Alight Motion, HD Foto, CapCut Pro, Suntik Sosmed, Vote Saluran, React WhatsApp, Netflix Premium.
 // Sebaiknya simpan di environment variable TURNSTILE_SITE_KEY / TURNSTILE_SECRET_KEY (nilai di bawah hanya cadangan).
@@ -166,6 +175,7 @@ const FEATURE_ACCESS_DEFAULTS = {
   hdfoto: { enabled: true, vipOnly: false },
   fotolive: { enabled: true, vipOnly: false },
   capcutPro: { enabled: true, vipOnly: false },
+  svgToXml: { enabled: true, vipOnly: false },
   instagramLikes: { enabled: true, vipOnly: false },
   channelVote: { enabled: true, vipOnly: false },
   whatsappReact: { enabled: true, vipOnly: false },
@@ -181,7 +191,7 @@ const FEATURE_ACCESS_DEFAULTS = {
   contact: { enabled: true, vipOnly: false }
 };
 // Fitur yang dapat dikontrol admin melalui panel akses fitur.
-const ADMIN_CONTROLLABLE_FEATURES = ['generator', 'hdfoto', 'fotolive', 'capcutPro', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
+const ADMIN_CONTROLLABLE_FEATURES = ['generator', 'hdfoto', 'fotolive', 'capcutPro', 'svgToXml', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
 function resolveFeatureId(id) {
   const s = String(id || '').toLowerCase();
   return ADMIN_CONTROLLABLE_FEATURES.find(f => f.toLowerCase() === s) || null;
@@ -277,7 +287,7 @@ async function checkFeatureAccessForUser(username, featureId) {
 
 // ====== KONTROL AKSES PER ENDPOINT API (admin): Semua User atau VIP Saja ======
 function listControllableApiPaths() {
-  return ['/api/alightmotion/v5/magiclink', '/api/alightmotion/v5/verifikasi'].concat(KYZZ_TOOLS_ENDPOINTS.map(e => e.path));
+  return ['/api/alightmotion/v5/magiclink', '/api/alightmotion/v5/verifikasi', '/api/svg-to-xml'].concat(KYZZ_TOOLS_ENDPOINTS.map(e => e.path));
 }
 function apiAccessKey(apiPath) { return String(apiPath).replace(/\//g, '|'); }
 async function getApiAccessFromDb() {
@@ -3170,6 +3180,65 @@ const am = {
   }
 };
 
+// ====== SVG TO XML (vamxapi: GET /api/v1/convert/svg-to-xml) ======
+// 1 proses sukses memakai 1 poin limit request (10 request) lewat consumeFeatureQuota('svgToXml');
+// proses gagal mengembalikan limit otomatis (refillQuotaIfNeeded), sama seperti fitur lain.
+function svgToXmlRequest(params) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(SVG_TO_XML_BASE + SVG_TO_XML_PATH); } catch (e) { return reject(safeErr('Konfigurasi SVG to XML tidak valid')); }
+    if (params) Object.keys(params).forEach(k => { if (params[k] !== '' && params[k] != null) u.searchParams.set(k, params[k]); });
+    const lib = u.protocol === 'http:' ? http : https;
+    const req = lib.request({
+      protocol: u.protocol, hostname: u.hostname, port: u.port || 443,
+      path: u.pathname + u.search, method: 'GET',
+      headers: { 'Accept': 'application/json', 'x-api-key': SVG_TO_XML_KEY, 'User-Agent': AM_UA },
+      timeout: SVG_TO_XML_TIMEOUT
+    }, (res) => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let data;
+        try { data = JSON.parse(text); } catch (e) { data = { status: false, message: text.substring(0, 300) }; }
+        resolve({ httpStatus: res.statusCode, data });
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('Timeout')));
+    req.on('error', (e) => { console.error('[SVG TO XML] Koneksi gagal:', e && e.message); reject(safeErr('Tidak dapat terhubung ke layanan SVG to XML, coba lagi nanti')); });
+    req.end();
+  });
+}
+function svgToXmlCheck(r, failMsg) {
+  const ok = !!r && apiIsSuccess(r.httpStatus, r.data);
+  if (!ok) {
+    const code = r && r.httpStatus;
+    const upstreamMsg = r && r.data && typeof r.data.message === 'string' ? r.data.message : '';
+    console.error('[SVG TO XML] GAGAL HTTP', code, '|', upstreamMsg.substring(0, 300));
+    if (code === 401 || code === 403) throw safeErr('API key SVG to XML tidak valid atau tidak punya akses.');
+    if (code === 404) throw safeErr('Endpoint SVG to XML tidak ditemukan.');
+    if (code === 429) throw safeErr('Layanan SVG to XML sedang dibatasi (rate limit), coba lagi sebentar.');
+    throw safeErr(upstreamMsg || failMsg);
+  }
+  return r.data;
+}
+async function convertSvgToXml({ svg, url }) {
+  svg = String(svg || '').trim();
+  url = String(url || '').trim();
+  if (!svg && !url) throw safeErr('Masukkan kode SVG atau URL file .svg terlebih dahulu.');
+  if (url && !/^https?:\/\/\S+$/i.test(url)) throw safeErr('URL file .svg harus diawali http:// atau https://.');
+  const r = await svgToXmlRequest({ svg, url });
+  const data = svgToXmlCheck(r, 'Konversi SVG ke XML gagal.');
+  const result = (data && data.result) || {};
+  if (!result.xml || typeof result.xml !== 'string') throw safeErr('Respon layanan tidak berisi hasil XML.');
+  return {
+    format: result.format || 'android-vector-drawable',
+    xml: result.xml,
+    length: Number(result.length) || result.xml.length,
+    source: url ? 'url' : 'svg'
+  };
+}
+
 // ====== API KYZZNEKOO TOOLS (14 endpoint: tools, imgbb, search, stalk, download) ======
 // Endpoint lokal mengikuti path upstream persis (mis. GET /api/tools/sc_ml?q=).
 // Server memanggil https://api.kyzznekoo.my.id dengan X-apikey tools (rahasia, tidak pernah dikirim ke browser),
@@ -3291,6 +3360,8 @@ const FEATURE_ROUTES = [
     api: ['/api/live/check-quota', '/api/live/publish'] },
   { id: 'capcutpro', name: 'CapCut Pro', path: '/capcut-pro', aliases: ['/capcut', '/capcutpro'],
     api: ['/api/capcut-pro'] },
+  { id: 'svgToXml', name: 'SVG to XML', path: '/svg-to-xml', aliases: ['/svg-xml', '/svg2xml', '/svg', '/svgtoxml'],
+    api: ['/api/svg-to-xml'] },
   { id: 'instagramLikes', name: 'Suntik Sosmed', path: '/instagram-likes', aliases: ['/ig-likes', '/instagramlikes', '/instagram', '/ig'],
     api: ['/api/instagram', '/api/instagram-likes', '/api/instagram/daily'] },
   { id: 'channelVote', name: 'Vote Saluran', path: '/vote-saluran', aliases: ['/vote-channel', '/votesaluran'],
@@ -5095,6 +5166,7 @@ const htmlTemplate = `<!DOCTYPE html>
     <button onclick="switchView('hdfoto')" data-nav="hdfoto" class="nav-link hd-nav"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>HD Foto<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
     <button onclick="switchView('fotolive')" data-nav="fotolive" class="nav-link live-nav"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="13" height="14" rx="2"/><path d="M15 10.8l6-3.4v9.2l-6-3.4z"/></svg>Foto Live<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
     <button onclick="switchView('capcutpro')" data-nav="capcutpro" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5l4 14M12 5l4 14"/></svg>CapCut Pro<span id="capcut-nav-badge" class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">PRO</span></button>
+    <button onclick="switchView('svgToXml')" data-nav="svgToXml" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 6 2 12 8 18"/><polyline points="16 6 22 12 16 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>SVG to XML<span class="badge badge-info" style="margin-left:auto; font-size:9px; padding:1px 6px;">XML</span></button>
     <button onclick="switchView('instagramLikes')" data-nav="instagramLikes" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1"/></svg>Suntik Sosmed<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">3 Layanan</span></button>
     <button onclick="switchView('channelVote')" data-nav="channelVote" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="20" x2="6" y2="12"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="18" y1="20" x2="18" y2="16"/><line x1="2" y1="20" x2="22" y2="20"/></svg>Vote Saluran<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
     <button onclick="switchView('whatsappReact')" data-nav="whatsappReact" class="nav-link"><span style="font-size:16px;">💬</span> React WhatsApp<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
@@ -5754,6 +5826,46 @@ const htmlTemplate = `<!DOCTYPE html>
         <button id="btn-capcut-pro" onclick="handleCapcutPro()" class="btn" style="width:100%;margin-top:10px;background:linear-gradient(135deg,#7c3aed,#4f46e5);color:white;">Aktifkan CapCut Pro</button>
         <div id="capcut-loading" class="hide" style="font-size:11px;color:var(--text-2);text-align:center;padding:10px;">Memproses...</div>
         <div id="capcut-result" class="hide" style="margin-top:10px;"></div>
+      </div>
+    </div>
+
+    <div id="section-svgToXml" class="hide" style="display:flex; flex-direction:column; gap:10px;">
+      <div class="card" style="padding:14px; border-color:rgba(16,185,129,0.35);">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <div style="width:34px; height:34px; border-radius:9px; background:rgba(16,185,129,0.12); display:flex; align-items:center; justify-content:center; color:#34d399; flex-shrink:0;">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 6 2 12 8 18"/><polyline points="16 6 22 12 16 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>
+          </div>
+          <div style="min-width:0; flex:1;"><div class="section-head" style="margin:0;">SVG to XML</div><div id="svg-access-text" style="font-size:10.5px;color:var(--text-2);">Memuat akses...</div></div>
+          <span class="badge badge-ok"><span class="online-dot"></span>Ready</span>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px;">
+          <div class="stat" style="border-color:rgba(16,185,129,0.3);"><div><div class="stat-label">Limit Request</div><div id="svg-quota-display" class="stat-value">0 request</div></div></div>
+          <div class="stat" style="border-color:rgba(16,185,129,0.3);"><div><div class="stat-label">Output</div><div class="stat-value" style="font-size:12px; margin-top:5px; color:#34d399;">Vector Drawable XML</div></div></div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:8px; margin-top:12px;">
+          <div>
+            <label class="field-label">Kode SVG <span style="color:var(--text-2);font-weight:400;">(tempel kode svg; kosongkan bila memakai URL)</span></label>
+            <textarea id="svg-code" class="inp mono" rows="6" style="width:100%; resize:vertical; font-size:11px;" placeholder='&lt;svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"&gt;
+  &lt;circle cx="50" cy="50" r="40" fill="#ef4444"/&gt;
+&lt;/svg&gt;' autocomplete="off"></textarea>
+          </div>
+          <div>
+            <label class="field-label">URL File .svg <span style="color:var(--text-2);font-weight:400;">(alternatif kode SVG)</span></label>
+            <input type="url" id="svg-url" class="inp mono" placeholder="https://example.com/gambar.svg" autocomplete="off">
+          </div>
+          <div style="padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--bg-0);">
+            <div style="font-size:11px; font-weight:700; color:var(--info); margin-bottom:6px;">Cara mengisi</div>
+            <div style="font-size:10.5px; color:var(--text-2); line-height:1.6;">
+              <div>1. Tempel kode SVG pada kolom "Kode SVG", atau isi URL file .svg pada kolom "URL File .svg". Salah satu saja yang diisi.</div>
+              <div>2. Contoh kode SVG yang bisa langsung dicoba:</div>
+            </div>
+            <pre class="mono" id="svg-example-snippet" style="font-size:10px; color:var(--accent-text); white-space:pre-wrap; word-break:break-all; background:var(--bg-1); border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin:6px 0 8px;"></pre>
+            <button type="button" onclick="fillSvgExample()" class="btn btn-ghost btn-xs">Isi Contoh Kode SVG</button>
+          </div>
+          <button id="btn-svg-xml" onclick="handleSvgToXml()" class="btn" style="background:linear-gradient(135deg,#10b981,#059669); color:white;">Konversi ke XML</button>
+        </div>
+        <div id="svg-loading" class="hide" style="font-size:11px; color:var(--text-2); text-align:center; padding:10px;">Mengonversi SVG ke XML...</div>
+        <div id="svg-result" class="hide" style="margin-top:10px;"></div>
       </div>
     </div>
 
@@ -6854,7 +6966,7 @@ function showToast(message, type = 'info', duration = 3000) {
 
 /* ===== Modal rekomendasi gabung saluran WhatsApp (muncul setiap masuk) ===== */
 const CHANNEL_PROMPT_URL = 'https://whatsapp.com/channel/0029VbEuCRu1Hsq1D2Uax53T';
-const CHANNEL_PROMPT_FEATURE_VIEWS = ['hdfoto','fotolive','capcutpro','instagramLikes','channelVote','whatsappReact','netflixPremium','viuPremium','cinema','restApi','vipshop','apkDownload'];
+const CHANNEL_PROMPT_FEATURE_VIEWS = ['hdfoto','fotolive','capcutpro','svgToXml','instagramLikes','channelVote','whatsappReact','netflixPremium','viuPremium','cinema','restApi','vipshop','apkDownload'];
 function channelPromptOverlay() { return document.getElementById('ch-prompt-overlay'); }
 function maybeShowChannelPrompt(kind, viewName) {
   if (!loggedInUsername) return;
@@ -6939,7 +7051,7 @@ function switchView(viewName) {
   document.body.classList.toggle('chat-wide', viewName === 'chat');
   document.querySelectorAll('[data-nav]').forEach(el => { el.classList.toggle('active', el.dataset.nav === viewName); });
   { const dr = document.getElementById('nav-drawer'); if (dr && dr.classList.contains('open')) toggleMenu(); }
-  ['terminal-view','section-profile','section-announcement','section-chat','section-admin','section-request','section-vipshop','section-hdfoto','section-fotolive','section-orders','section-contact','section-analytics','section-accessControl','section-capcutpro','section-instagramLikes','section-channelVote','section-whatsappReact','section-netflixPremium','section-viuPremium','section-cinema','section-restApi','section-apkDownload'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hide'); });
+  ['terminal-view','section-profile','section-announcement','section-chat','section-admin','section-request','section-vipshop','section-hdfoto','section-fotolive','section-orders','section-contact','section-analytics','section-accessControl','section-capcutpro','section-svgToXml','section-instagramLikes','section-channelVote','section-whatsappReact','section-netflixPremium','section-viuPremium','section-cinema','section-restApi','section-apkDownload'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hide'); });
   stopNetflixStockPolling();
   document.body.classList.toggle('cinema-mode', viewName === 'cinema');
   document.getElementById('cinema-search-btn').classList.toggle('hide', viewName !== 'cinema');
@@ -6949,6 +7061,7 @@ function switchView(viewName) {
   else if (viewName === 'hdfoto') { document.getElementById('section-hdfoto').classList.remove('hide'); updateHdQuotaDisplay(); }
   else if (viewName === 'fotolive') { document.getElementById('section-fotolive').classList.remove('hide'); updateLiveQuotaDisplay(); refreshLiveOptions(); loadLiveInfo(); }
   else if (viewName === 'capcutpro') { document.getElementById('section-capcutpro').classList.remove('hide'); loadCapcutAccess(); }
+  else if (viewName === 'svgToXml') { document.getElementById('section-svgToXml').classList.remove('hide'); loadSvgToXmlAccess(); }
   else if (viewName === 'instagramLikes') { document.getElementById('section-instagramLikes').classList.remove('hide'); loadInstagramLikesAccess(); }
   else if (viewName === 'channelVote') { document.getElementById('section-channelVote').classList.remove('hide'); loadChannelVoteAccess(); }
   else if (viewName === 'whatsappReact') { document.getElementById('section-whatsappReact').classList.remove('hide'); loadWhatsAppReactAccess(); }
@@ -7170,6 +7283,110 @@ async function handleChannelVote() {
     if (data.success) showToast('Vote Saluran berhasil diproses!', 'success');
     else showToast(data.message || 'Vote Saluran gagal', 'error', 4500);
   } finally { loading.classList.add('hide'); btn.disabled = false; loadChannelVoteAccess(); }
+}
+
+// ====== SVG TO XML (kode SVG / URL .svg -> Android Vector Drawable XML) ======
+// Memakai limit request yang sama dengan fitur lain via endpoint /api/svg-to-xml (consumeFeatureQuota 'svgToXml').
+let currentSvgXml = '';
+var SVG_EXAMPLE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">\n  <circle cx="50" cy="50" r="40" fill="#ef4444"/>\n</svg>';
+function initSvgExampleSnippet() {
+  var pre = document.getElementById('svg-example-snippet');
+  if (pre && !pre.textContent) pre.textContent = SVG_EXAMPLE_SVG;
+}
+async function loadSvgToXmlAccess() {
+  initSvgExampleSnippet();
+  const textEl = document.getElementById('svg-access-text');
+  const btn = document.getElementById('btn-svg-xml');
+  if (!textEl || !btn || !loggedInUsername) return;
+  try {
+    const res = await fetch('/api/feature-access?feature=svgToXml&username=' + encodeURIComponent(loggedInUsername));
+    const data = await res.json();
+    if (!data.success) throw new Error(data.message || 'Gagal memuat akses');
+    textEl.innerText = data.vipOnly ? 'Khusus VIP' : 'Tersedia untuk user';
+    if (!data.enabled && !isAdminUser) { refreshFeatureVisibility(); return; }
+    if (data.vipOnly && !data.isVip && !isAdminUser) { btn.disabled = true; btn.innerText = 'Khusus VIP'; }
+    else { btn.disabled = false; btn.innerText = 'Konversi ke XML'; }
+  } catch (e) { textEl.innerText = 'Gagal memuat akses fitur'; }
+  updateSvgQuotaDisplay();
+}
+function updateSvgQuotaDisplay(data) {
+  const el = document.getElementById('svg-quota-display');
+  if (!el) return;
+  var used, total;
+  if (data) { used = Number(data.usedQuota || 0); total = Number(data.totalQuota || 0); }
+  else { used = Math.round((userQuotaData.usedQuota || 0) / 10); total = Math.round((userQuotaData.totalQuota || 0) / 10); }
+  const remain = Math.max(0, (total - used) * 10);
+  el.innerText = remain.toLocaleString('id-ID') + ' request';
+  el.style.color = remain > 0 ? 'var(--text-0)' : 'var(--err)';
+}
+function fillSvgExample() {
+  initSvgExampleSnippet();
+  const ta = document.getElementById('svg-code');
+  const url = document.getElementById('svg-url');
+  if (ta) ta.value = SVG_EXAMPLE_SVG;
+  if (url) url.value = '';
+  showToast('Contoh kode SVG dimasukkan. Tekan Konversi ke XML.', 'success');
+}
+function svgXmlResultHtml(metaText, xml) {
+  return '<div class="card" style="padding:12px;">'
+    + '<div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; gap:8px;">'
+    + '<div style="font-size:10px; font-weight:700; text-transform:uppercase; color:var(--ok); letter-spacing:0.06em;">Hasil XML (Vector Drawable)</div>'
+    + '<div style="display:flex; gap:6px; flex-shrink:0;">'
+    + '<button onclick="copySvgXml()" class="btn btn-ghost btn-xs">Copy XML</button>'
+    + '<button onclick="downloadSvgXml()" class="btn btn-ghost btn-xs">Unduh .xml</button>'
+    + '</div></div>'
+    + '<div class="mono" style="font-size:10px; color:var(--ok); margin-bottom:8px;">' + escapeHtml(metaText) + '</div>'
+    + '<pre class="mono" id="svg-xml-output" style="font-size:10.5px; color:var(--accent-text); white-space:pre-wrap; word-break:break-all; max-height:260px; overflow-y:auto; margin:0; background:var(--bg-0); border:1px solid var(--line); border-radius:8px; padding:10px;">' + escapeHtml(xml) + '</pre>'
+    + '</div>';
+}
+async function handleSvgToXml() {
+  if (!loggedInUsername) return showToast('Harus login!', 'error');
+  const svg = String(document.getElementById('svg-code').value || '').trim();
+  const url = String(document.getElementById('svg-url').value || '').trim();
+  if (!svg && !url) return showToast('Isi kode SVG atau URL file .svg terlebih dahulu.', 'error');
+  if (url && !/^https?:\/\/\S+$/i.test(url)) return showToast('URL file .svg harus diawali http:// atau https://.', 'error');
+  const btn = document.getElementById('btn-svg-xml');
+  const loading = document.getElementById('svg-loading');
+  const result = document.getElementById('svg-result');
+  btn.disabled = true; loading.classList.remove('hide'); result.classList.add('hide'); result.innerHTML = '';
+  try {
+    const res = await fetch('/api/svg-to-xml', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: loggedInUsername, token: localStorage.getItem('authToken') || '', svg: svg, url: url })
+    });
+    const data = await res.json();
+    if (data.success && data.result && data.result.xml) {
+      currentSvgXml = data.result.xml;
+      const meta = (data.result.format || 'android-vector-drawable') + ' • ' + (data.result.length || data.result.xml.length) + ' karakter • sumber: ' + (data.result.source === 'url' ? 'URL file .svg' : 'kode SVG');
+      result.innerHTML = svgXmlResultHtml(meta, data.result.xml);
+      result.classList.remove('hide');
+      if (data.quotaInfo) { updateQuotaDisplay(data.quotaInfo); updateSvgQuotaDisplay(data.quotaInfo); }
+      if (data.orderId) showToast('Order ID: ' + data.orderId, 'order', 5000);
+      showToast('Konversi SVG ke XML berhasil!', 'success');
+    } else {
+      showApiResp(result, data, 'SVG to XML', 'svgxml');
+      if (data.quotaInfo) { updateQuotaDisplay(data.quotaInfo); updateSvgQuotaDisplay(data.quotaInfo); }
+      showToast(data.message || 'Konversi gagal.', 'error', 4500);
+    }
+  } catch (e) {
+    showApiResp(result, apiFailObj(e.message || 'Tidak dapat terhubung ke server SVG to XML.'), 'SVG to XML', 'svgxml');
+    showToast('Gagal menghubungi server.', 'error');
+  } finally { loading.classList.add('hide'); btn.disabled = false; loadSvgToXmlAccess(); }
+}
+function copySvgXml() {
+  if (!currentSvgXml) return;
+  navigator.clipboard.writeText(currentSvgXml).then(function() { showToast('XML tersalin!', 'success'); }).catch(function() { showToast('Gagal menyalin.', 'error'); });
+}
+function downloadSvgXml() {
+  if (!currentSvgXml) return;
+  const blob = new Blob([currentSvgXml], { type: 'application/xml;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'vector-drawable.xml';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(function() { URL.revokeObjectURL(a.href); }, 800);
 }
 
 // ====== REACT WHATSAPP ======
@@ -8190,9 +8407,9 @@ async function cinemaConnectTV() {
 
 // ====== VISIBILITAS FITUR OTOMATIS ======
 // Fitur yang dinonaktifkan admin langsung hilang (menu + halaman) tanpa pesan "fitur dinonaktifkan".
-const VIEW_FEATURE_ID = { restApi:'restApi', generator:'generator', hdfoto:'hdfoto', fotolive:'fotolive', capcutpro:'capcutPro', instagramLikes:'instagramLikes', channelVote:'channelVote', whatsappReact:'whatsappReact', netflixPremium:'netflixPremium', viuPremium:'viuPremium', cinema:'cinema' };
-const FEATURE_VIEW_ORDER = ['restApi', 'generator', 'hdfoto', 'fotolive', 'capcutpro', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
-const FEATURE_SECTION_IDS = { restApi:'section-restApi', generator:'terminal-view', hdfoto:'section-hdfoto', fotolive:'section-fotolive', capcutpro:'section-capcutpro', instagramLikes:'section-instagramLikes', channelVote:'section-channelVote', whatsappReact:'section-whatsappReact', netflixPremium:'section-netflixPremium', viuPremium:'section-viuPremium', cinema:'section-cinema' };
+const VIEW_FEATURE_ID = { restApi:'restApi', generator:'generator', hdfoto:'hdfoto', fotolive:'fotolive', capcutpro:'capcutPro', svgToXml:'svgToXml', instagramLikes:'instagramLikes', channelVote:'channelVote', whatsappReact:'whatsappReact', netflixPremium:'netflixPremium', viuPremium:'viuPremium', cinema:'cinema' };
+const FEATURE_VIEW_ORDER = ['restApi', 'generator', 'hdfoto', 'fotolive', 'capcutpro', 'svgToXml', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
+const FEATURE_SECTION_IDS = { restApi:'section-restApi', generator:'terminal-view', hdfoto:'section-hdfoto', fotolive:'section-fotolive', capcutpro:'section-capcutpro', svgToXml:'section-svgToXml', instagramLikes:'section-instagramLikes', channelVote:'section-channelVote', whatsappReact:'section-whatsappReact', netflixPremium:'section-netflixPremium', viuPremium:'section-viuPremium', cinema:'section-cinema' };
 let featureAccessMap = null;
 let featureVisibilityTimer = null;
 
@@ -8247,8 +8464,8 @@ async function loadAdminFeatureAccess() {
     const res = await fetch('/api/admin/feature-access?username=' + encodeURIComponent(loggedInUsername) + '&token=' + encodeURIComponent(localStorage.getItem('authToken') || ''));
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Gagal');
-    const featureOrder = ['generator','hdfoto','fotolive','capcutPro','instagramLikes','channelVote','whatsappReact','netflixPremium','viuPremium','cinema'];
-    const names = { generator:'Alight Motion Premium', hdfoto:'HD Foto', fotolive:'Foto Live', capcutPro:'CapCut Pro', instagramLikes:'Suntik Sosmed (Likes / Followers / Likes v2)', channelVote:'Vote Saluran', whatsappReact:'React WhatsApp', netflixPremium:'Netflix Premium', viuPremium:'VIU Premium', cinema:'Nonton Film' };
+    const featureOrder = ['generator','hdfoto','fotolive','capcutPro','svgToXml','instagramLikes','channelVote','whatsappReact','netflixPremium','viuPremium','cinema'];
+    const names = { generator:'Alight Motion Premium', hdfoto:'HD Foto', fotolive:'Foto Live', capcutPro:'CapCut Pro', svgToXml:'SVG to XML', instagramLikes:'Suntik Sosmed (Likes / Followers / Likes v2)', channelVote:'Vote Saluran', whatsappReact:'React WhatsApp', netflixPremium:'Netflix Premium', viuPremium:'VIU Premium', cinema:'Nonton Film' };
     box.innerHTML = featureOrder.map(id => {
       const f = data.features[id] || {enabled:true,vipOnly:false,regularOnly:false};
       const badgeText = !f.enabled ? 'MATI' : (f.regularOnly ? 'AKTIF • USER BIASA' : (f.vipOnly ? 'AKTIF • VIP' : 'AKTIF • SEMUA USER'));
@@ -8777,8 +8994,8 @@ function renderMyOrders() {
   document.getElementById('my-orders-am').innerText = Number(amCount).toLocaleString('id-ID');
   if (filtered.length === 0) { container.innerHTML = '<p style="font-size:11px; color:var(--text-2); text-align:center; padding:12px; font-style:italic;">' + (search ? 'Tidak cocok' : 'Belum ada') + '</p>'; return; }
   container.innerHTML = filtered.map(o => {
-        const typeLabel = o.type === 'am' ? 'Alight Motion' : o.type === 'hd' ? 'HD Foto' : o.type === 'hdvideo' ? 'HD Video' : o.type === 'capcut' ? 'CapCut Pro' : o.type === 'ngl' ? 'NGL Spam' : o.type === 'instagram-likes' ? 'Suntik Sosmed • Instagram Likes' : o.type === 'instagram-followers' ? 'Instagram Followers' : o.type === 'instagram-likes-v2' ? 'Instagram Likes v2' : o.type === 'channel-vote' ? 'Vote Saluran' : o.type === 'whatsapp-react' ? 'React WhatsApp' : o.type === 'fotolive' ? 'Foto Live' : o.type === 'apk' ? 'APK Build' : 'Unknown';
-    const typeBadge = o.type === 'am' ? 'badge-accent' : (o.type === 'hd' || o.type === 'hdvideo') ? 'badge-ok' : (o.type === 'instagram-likes' || o.type === 'instagram-followers' || o.type === 'instagram-likes-v2' || o.type === 'channel-vote' || o.type === 'whatsapp-react' || o.type === 'fotolive') ? 'badge-info' : o.type === 'apk' ? 'badge-warn' : 'badge-muted';
+        const typeLabel = o.type === 'am' ? 'Alight Motion' : o.type === 'hd' ? 'HD Foto' : o.type === 'hdvideo' ? 'HD Video' : o.type === 'capcut' ? 'CapCut Pro' : o.type === 'ngl' ? 'NGL Spam' : o.type === 'instagram-likes' ? 'Suntik Sosmed • Instagram Likes' : o.type === 'instagram-followers' ? 'Instagram Followers' : o.type === 'instagram-likes-v2' ? 'Instagram Likes v2' : o.type === 'channel-vote' ? 'Vote Saluran' : o.type === 'whatsapp-react' ? 'React WhatsApp' : o.type === 'fotolive' ? 'Foto Live' : o.type === 'svgxml' ? 'SVG to XML' : o.type === 'apk' ? 'APK Build' : 'Unknown';
+    const typeBadge = o.type === 'am' ? 'badge-accent' : (o.type === 'hd' || o.type === 'hdvideo') ? 'badge-ok' : (o.type === 'instagram-likes' || o.type === 'instagram-followers' || o.type === 'instagram-likes-v2' || o.type === 'channel-vote' || o.type === 'whatsapp-react' || o.type === 'fotolive' || o.type === 'svgxml') ? 'badge-info' : o.type === 'apk' ? 'badge-warn' : 'badge-muted';
     const timeStr = new Date(o.timestamp).toLocaleString('id-ID', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' });
     return '<div class="hist-item">' +
       '<div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">' +
@@ -8829,7 +9046,7 @@ function setAdminOrderFilter(filter) {
   renderAdminOrders();
 }
 
-const ADMIN_ORDER_LABELS = { 'am': 'Alight Motion', 'hd': 'HD Foto', 'hdvideo': 'HD Video', 'fotolive': 'Foto Live', 'capcut': 'CapCut Pro', 'instagram-likes': 'Suntik Sosmed • Instagram Likes', 'instagram-followers': 'Instagram Followers', 'instagram-likes-v2': 'Instagram Likes v2', 'channel-vote': 'Vote Saluran', 'whatsapp-react': 'React WhatsApp' };
+const ADMIN_ORDER_LABELS = { 'am': 'Alight Motion', 'hd': 'HD Foto', 'hdvideo': 'HD Video', 'fotolive': 'Foto Live', 'capcut': 'CapCut Pro', 'svgxml': 'SVG to XML', 'instagram-likes': 'Suntik Sosmed • Instagram Likes', 'instagram-followers': 'Instagram Followers', 'instagram-likes-v2': 'Instagram Likes v2', 'channel-vote': 'Vote Saluran', 'whatsapp-react': 'React WhatsApp' };
 
 // Gabungkan orderan + riwayat request jadi satu daftar. Request sukses yang sudah punya orderan
 // (user sama, jenis sama, selisih waktu < 2 menit) ditampilkan sekali saja lengkap dengan ID order-nya.
@@ -9626,7 +9843,7 @@ async function handlePublishLive() {
 // ====== ANALITIK ADMIN (data dari database) ======
 var analyticsTimer = null;
 var analyticsSeq = 0;
-var AN_TYPE_NAMES = { am:'Alight Motion', hd:'HD Foto', hdvideo:'HD Video', fotolive:'Foto Live', capcut:'CapCut Pro', ngl:'NGL Spam', lainnya:'Lainnya' };
+var AN_TYPE_NAMES = { am:'Alight Motion', hd:'HD Foto', hdvideo:'HD Video', fotolive:'Foto Live', capcut:'CapCut Pro', svgxml:'SVG to XML', ngl:'NGL Spam', lainnya:'Lainnya' };
 
 function startAdminAnalytics() {
   loadAdminAnalytics();
@@ -15503,6 +15720,55 @@ const server = http.createServer(async (req, res) => {
         jsonResponse(res, 200, { success: false, error: publicErr(apiErr, 'Verifikasi gagal') });
       }
 
+    } else if (parsedUrl.pathname === '/api/svg-to-xml' && req.method === 'POST') {
+      // SVG to XML memakai LIMIT REQUEST YANG SAMA lewat consumeFeatureQuota('svgToXml'):
+      // 1 proses sukses = 1 poin limit = 10 request; proses gagal = limit dikembalikan otomatis.
+      // Upstream: GET https://vamxapi.my.id/api/v1/convert/svg-to-xml (param svg / url, header x-api-key).
+      let payload;
+      try { payload = JSON.parse(await readBody(req) || '{}'); }
+      catch (e) { return jsonResponse(res, 400, { success:false, message:'Format request tidak valid.' }); }
+      const requester = String(payload.username || '').toLowerCase();
+      const token = String(payload.token || '');
+      if (!requester || !(await validateSessionToken(requester, token)))
+        return jsonResponse(res, 401, { success:false, message:'Sesi tidak valid. Silakan login ulang.' });
+      if (currentServerStatus !== 'online' && !(await isAdminUsername(requester)))
+        return jsonResponse(res, 503, { success:false, message:'Server offline!' });
+      const svg = String(payload.svg || '').trim();
+      const url = String(payload.url || '').trim();
+      if (!svg && !url)
+        return jsonResponse(res, 400, { success:false, message:'Masukkan kode SVG atau URL file .svg terlebih dahulu.' });
+      let quota;
+      try { quota = await consumeFeatureQuota(requester, 'svgToXml'); }
+      catch (e) { return jsonResponse(res, e.statusCode || 500, { success:false, message:e.message }); }
+      try {
+        const converted = await convertSvgToXml({ svg, url });
+        let oid = null;
+        try {
+          oid = generateOrderId('SVG');
+          await saveOrderToDb(oid, {
+            orderId: oid, username: requester, type: 'svgxml',
+            detail: converted.source === 'url' ? 'URL ' + url : 'SVG ' + converted.length + ' karakter',
+            result: 'SVG ke XML berhasil dikonversi', timestamp: Date.now(), quotaEntry: quota.quotaEntry
+          });
+        } catch (e) { console.error('[SVG TO XML] Gagal menyimpan riwayat:', e.message); }
+        const u = await getUserFromDb(requester);
+        const used = u && u.activatedEmails ? u.activatedEmails.length : 0;
+        const total = u ? Number(u.baseQuota || BASE_QUOTA) + Number(u.bonusQuota || 0) : quota.totalQuota;
+        return jsonResponse(res, 200, {
+          success:true, message:'Konversi berhasil.', orderId: oid,
+          result: { format: converted.format, xml: converted.xml, length: converted.length, source: converted.source },
+          quotaInfo: { usedQuota: used, totalQuota: total, remainingRequests: Math.max(0, (total - used) * 10) }
+        });
+      } catch (apiErr) {
+        let refilled = false;
+        try { refilled = await refillQuotaIfNeeded(requester, quota.quotaEntry); } catch (e) {}
+        return jsonResponse(res, 502, {
+          success:false, refilled,
+          message: refilled ? 'Konversi gagal: ' + publicErr(apiErr, 'SVG ke XML gagal diproses') + '. Limit Request dikembalikan.'
+                            : 'Konversi gagal: ' + publicErr(apiErr, 'SVG ke XML gagal diproses')
+        });
+      }
+
     } else {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Endpoint tidak ditemukan.');
@@ -15524,6 +15790,7 @@ server.listen(PORT, () => {
   console.log('║  HD Foto Generator (Sebelum/Sesudah)                         ║');
   console.log('║  Foto Live (foto & video, tampil langsung di panel web)      ║');
   console.log('║  CapCut Pro + kontrol akses VIP                              ║');
+  console.log('║  SVG to XML (SVG kode / URL .svg -> Vector Drawable XML)    ║');
   console.log('║  Vote Saluran (maks 10 vote/proses; limit tetap terpakai)    ║');
   console.log('║  VIU Premium Generator (Gmail + password, maks 5/batch)     ║');
   console.log('║  VIP Shop & Transaksi                                        ║');
