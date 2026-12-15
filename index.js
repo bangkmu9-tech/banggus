@@ -5002,6 +5002,7 @@ const htmlTemplate = `<!DOCTYPE html>
     <button onclick="switchView('chat')" data-nav="chat" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Chat Global<span id="chat-unread-badge" class="badge badge-err hide" style="margin-left:auto; font-size:9px; padding:1px 6px;">0</span></button>
     <button onclick="switchView('profile')" data-nav="profile" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Profil Akun</button>
     <div class="nav-section-label">Lainnya</div>
+    <button onclick="switchView('apkDownload')" data-nav="apkDownload" class="nav-link"><span style="font-size:16px;">📲</span>Download APK Resmi<span class="badge badge-ok" style="margin-left:auto;font-size:9px;padding:1px 6px;">APK</span></button>
     <button onclick="switchView('announcement')" data-nav="announcement" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l19-9-9 19-2-8-8-2z"/></svg>Pengumuman</button>
     <button onclick="switchView('request')" data-nav="request" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>Request Fitur</button>
     <button onclick="switchView('contact')" data-nav="contact" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>Hubungi Kami</button>
@@ -6094,6 +6095,26 @@ const htmlTemplate = `<!DOCTYPE html>
       </div>
     </div>
 
+    <div id="section-apkDownload" class="hide card" style="display:flex;flex-direction:column;gap:14px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--line);">
+        <div class="section-head" style="margin:0;">Download APK Resmi</div>
+        <button onclick="switchView('generator')" class="btn btn-ghost btn-xs">← Kembali</button>
+      </div>
+      <div style="border:1px solid var(--line);border-radius:16px;padding:18px;display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;">
+        <div style="width:76px;height:76px;border-radius:20px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center;font-size:38px;">📱</div>
+        <div style="font-size:18px;font-weight:800;">BANGGUS TOOLS</div>
+        <div style="font-size:12px;color:var(--text-2);">Aplikasi Android resmi dari BANGGUS</div>
+        <div style="width:100%;display:grid;grid-template-columns:1fr 1fr;gap:8px;text-align:left;">
+          <div style="background:var(--bg-2);border-radius:10px;padding:10px;"><div style="font-size:10px;color:var(--text-2);">Format</div><b style="font-size:12px;">Android APK</b></div>
+          <div style="background:var(--bg-2);border-radius:10px;padding:10px;"><div style="font-size:10px;color:var(--text-2);">Ukuran</div><b style="font-size:12px;">± 619 KB</b></div>
+        </div>
+        <a href="/download/banggus-tools.apk" class="btn btn-primary" style="width:100%;max-width:340px;text-decoration:none;display:flex;align-items:center;justify-content:center;gap:8px;" download="BANGGUS TOOLS.apk">
+          <span>⬇</span> Download APK Resmi
+        </a>
+        <div style="font-size:10.5px;color:var(--text-2);line-height:1.6;">Unduh file APK, lalu buka file tersebut di perangkat Android untuk memasangnya. Android mungkin meminta izin instalasi dari sumber ini.</div>
+      </div>
+    </div>
+
     <div id="section-announcement" class="hide card" style="display:flex; flex-direction:column; gap:14px;">
       <div style="display:flex; align-items:center; justify-content:space-between; padding-bottom:10px; border-bottom:1px solid var(--line);">
         <div class="section-head" style="margin:0; color:var(--info);">Pengumuman</div>
@@ -6789,7 +6810,7 @@ function switchView(viewName) {
   document.body.classList.toggle('chat-wide', viewName === 'chat');
   document.querySelectorAll('[data-nav]').forEach(el => { el.classList.toggle('active', el.dataset.nav === viewName); });
   { const dr = document.getElementById('nav-drawer'); if (dr && dr.classList.contains('open')) toggleMenu(); }
-  ['terminal-view','section-profile','section-announcement','section-chat','section-admin','section-request','section-vipshop','section-hdfoto','section-fotolive','section-orders','section-contact','section-analytics','section-accessControl','section-capcutpro','section-instagramLikes','section-channelVote','section-whatsappReact','section-netflixPremium','section-viuPremium','section-cinema','section-restApi'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hide'); });
+  ['terminal-view','section-profile','section-announcement','section-chat','section-admin','section-request','section-vipshop','section-hdfoto','section-fotolive','section-orders','section-contact','section-analytics','section-accessControl','section-capcutpro','section-instagramLikes','section-channelVote','section-whatsappReact','section-netflixPremium','section-viuPremium','section-cinema','section-restApi','section-apkDownload'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hide'); });
   stopNetflixStockPolling();
   document.body.classList.toggle('cinema-mode', viewName === 'cinema');
   document.getElementById('cinema-search-btn').classList.toggle('hide', viewName !== 'cinema');
@@ -6810,6 +6831,7 @@ function switchView(viewName) {
     loadVipShopItems(); loadUserTransactions();
   }
   else if (viewName === 'restApi') { document.getElementById('section-restApi').classList.remove('hide'); renderToolsEndpoints(); }
+  else if (viewName === 'apkDownload') { document.getElementById('section-apkDownload').classList.remove('hide'); }
   else if (viewName === 'profile') { document.getElementById('section-profile').classList.remove('hide'); loadVerifiedEmails(); loadBanggussRestKeyState(); }
   else if (viewName === 'announcement') { document.getElementById('section-announcement').classList.remove('hide'); loadUserAnnouncements(); }
   else if (viewName === 'contact') { document.getElementById('section-contact').classList.remove('hide'); }
@@ -12999,6 +13021,38 @@ const server = http.createServer(async (req, res) => {
 
     if (parsedUrl.pathname === '/' && req.method === 'GET') {
       sendHtmlPage(req, res);
+
+    } else if (parsedUrl.pathname === '/download/banggus-tools.apk' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const apkPath = path.join(__dirname, 'BANGGUS TOOLS.apk');
+      let apkStat;
+      try { apkStat = fs.statSync(apkPath); } catch (e) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('File APK belum tersedia di server. Pastikan BANGGUS TOOLS.apk ikut di-deploy.');
+      }
+      const total = apkStat.size;
+      const commonHeaders = {
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Disposition': "attachment; filename*=UTF-8''BANGGUS%20TOOLS.apk",
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'public, max-age=3600',
+        'X-Content-Type-Options': 'nosniff'
+      };
+      const range = String(req.headers.range || '').match(/^bytes=(\\d*)-(\\d*)$/);
+      if (range) {
+        let start = range[1] ? Number(range[1]) : 0;
+        let end = range[2] ? Number(range[2]) : total - 1;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= total) {
+          res.writeHead(416, { ...commonHeaders, 'Content-Range': 'bytes */' + total });
+          return res.end();
+        }
+        end = Math.min(end, total - 1);
+        res.writeHead(206, { ...commonHeaders, 'Content-Range': 'bytes ' + start + '-' + end + '/' + total, 'Content-Length': end - start + 1 });
+        if (req.method === 'HEAD') return res.end();
+        return fs.createReadStream(apkPath, { start, end }).pipe(res);
+      }
+      res.writeHead(200, { ...commonHeaders, 'Content-Length': total });
+      if (req.method === 'HEAD') return res.end();
+      return fs.createReadStream(apkPath).pipe(res);
 
     } else if (parsedUrl.pathname.indexOf('/hd-tmp/') === 0 && req.method === 'GET') {
       const tok = parsedUrl.pathname.slice('/hd-tmp/'.length);
