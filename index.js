@@ -2503,6 +2503,86 @@ async function liveHdFilter(file) {
   if (k > 1.05) vf += ',unsharp=5:5:0.6:5:5:0.0';
   return vf;
 }
+// ====== FOTO LIVE: MOTION PHOTO (tombol Live di TikTok Android) & BATAS VERCEL ======
+// Body request/response Vercel Function dibatasi 4,5MB. Base64 menambah ~33%, jadi data mentah maks 3MB.
+const LIVE_INLINE_MAX_BYTES = 3.2 * 1024 * 1024;
+const LIVE_ON_VERCEL = !!process.env.VERCEL;
+
+// Gabungkan JPEG + MP4 sesuai format Android Motion Photo 1.0 (plus tag MicroVideo untuk galeri lama).
+function liveBuildMotionPhoto(jpg, mp4, timestampUs) {
+  if (jpg[0] !== 0xFF || jpg[1] !== 0xD8) throw new Error('Foto sampul tidak valid');
+  const xmp = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+    + '<rdf:Description rdf:about="" xmlns:GCamera="http://ns.google.com/photos/1.0/camera/"'
+    + ' xmlns:Container="http://ns.google.com/photos/1.0/container/" xmlns:Item="http://ns.google.com/photos/1.0/container/item/"'
+    + ' GCamera:MotionPhoto="1" GCamera:MotionPhotoVersion="1" GCamera:MotionPhotoPresentationTimestampUs="' + timestampUs + '"'
+    + ' GCamera:MicroVideo="1" GCamera:MicroVideoVersion="1" GCamera:MicroVideoOffset="' + mp4.length + '"'
+    + ' GCamera:MicroVideoPresentationTimestampUs="' + timestampUs + '">'
+    + '<Container:Directory><rdf:Seq>'
+    + '<rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="image/jpeg" Item:Semantic="Primary" Item:Length="0" Item:Padding="0"/></rdf:li>'
+    + '<rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="' + mp4.length + '" Item:Padding="0"/></rdf:li>'
+    + '</rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>';
+  const body = Buffer.concat([Buffer.from('http://ns.adobe.com/xap/1.0/\0', 'latin1'), Buffer.from(xmp, 'utf8')]);
+  const head = Buffer.from([0xFF, 0xE1, 0, 0]);
+  head.writeUInt16BE(body.length + 2, 2);
+  // XMP diletakkan setelah segmen APP0 (JFIF) bila ada.
+  const at = (jpg[2] === 0xFF && jpg[3] === 0xE0) ? 4 + jpg.readUInt16BE(4) : 2;
+  return Buffer.concat([jpg.slice(0, at), head, body, jpg.slice(at), mp4]);
+}
+
+// Foto diam = frame pada titik berhenti; klip = "motionLen" detik sebelum titik berhenti.
+async function liveMakeMotionPhoto(buffer, opts) {
+  if (liveFfmpegActive >= LIVE_FFMPEG_MAX_PARALLEL) throw new Error('Server sedang sibuk memproses media lain, coba lagi sebentar');
+  liveFfmpegActive++;
+  let dir = '';
+  try {
+    dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'motion-'));
+    const inFile = path.join(dir, 'in.' + liveExtFor(opts.contentType, opts.kind));
+    await fs.promises.writeFile(inFile, buffer);
+    const clip = path.join(dir, 'clip.mp4');
+    const still = path.join(dir, 'still.jpg');
+    const animated = opts.kind === 'video' || opts.contentType === 'image/gif';
+    let stop = Math.max(0.5, Math.min(Number(opts.stopAt) || 3, 3600));
+    let len = Math.max(0.5, Math.min(Number(opts.motionLen) || 3, 3));
+    if (animated) {
+      // Rekaman WEBM dari browser sering tanpa info durasi (0): pakai titik yang diminta.
+      const srcDur = await liveProbeDuration(inFile);
+      if (srcDur > 0) stop = Math.min(stop, srcDur);
+    } else {
+      len = Math.min(stop, 3);
+    }
+    const start = Math.max(0, stop - len);
+    len = stop - start;
+
+    let out = null;
+    for (const budget of [2.3, 1.4, 0.8]) {
+      const rate = String(Math.min(10000000, Math.floor(budget * 1024 * 1024 * 8 / len)));
+      const enc = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-maxrate', rate, '-bufsize', rate, '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
+      if (animated) {
+        await liveRunFfmpeg(['-ss', start.toFixed(3), '-i', inFile, '-t', len.toFixed(3), '-map', '0:v:0', '-map', '0:a:0?',
+          '-vf', await liveHdFilter(inFile), '-r', '30'].concat(enc, ['-c:a', 'aac', '-b:a', '96k', '-shortest', clip]));
+      } else {
+        // Foto: zoom halus yang kembali ke posisi awal, jadi berhentinya mulus.
+        const size = await liveProbeSize(inFile);
+        const fit = liveFitSize(size.w, size.h);
+        const fps = 30, frames = Math.round(len * fps);
+        const vf = 'scale=' + (fit.W * 2) + ':' + (fit.H * 2) + ':flags=' + LIVE_SCALE_FLAGS + ',zoompan=z=\'1+0.08*sin(PI*on/' + Math.max(1, frames - 1) + ')\':x=\'iw/2-(iw/zoom/2)\':y=\'ih/2-(ih/zoom/2)\':d=' + frames + ':s=' + fit.W + 'x' + fit.H + ':fps=' + fps + ',format=yuv420p';
+        await liveRunFfmpeg(['-i', inFile, '-vf', vf, '-frames:v', String(frames), '-an'].concat(enc, [clip]));
+      }
+      // Frame TERAKHIR klip menjadi foto diam, sehingga setelah bergerak kembali tepat ke gambar ini.
+      await liveRunFfmpeg(['-i', clip, '-an', '-update', '1', '-q:v', '2', still]);
+      const jpg = await fs.promises.readFile(still);
+      const mp4 = await fs.promises.readFile(clip);
+      const clipDur = (await liveProbeDuration(clip)) || len;
+      out = { buffer: liveBuildMotionPhoto(jpg, mp4, Math.max(0, Math.round((clipDur - 0.05) * 1000000))), videoLength: mp4.length, duration: Math.round(clipDur * 10) / 10 };
+      if (out.buffer.length <= LIVE_INLINE_MAX_BYTES) return out;
+    }
+    throw new Error('Hasil Motion Photo terlalu besar, pilih panjang gerak yang lebih pendek');
+  } finally {
+    liveFfmpegActive--;
+    if (dir) fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 // opts: { kind: 'video'|'image', contentType, duration, live, loop, pause, playLen, pauseLen } -> { buffer, contentType, outKind }
 async function liveConvertMedia(buffer, opts) {
   if (liveFfmpegActive >= LIVE_FFMPEG_MAX_PARALLEL) throw new Error('Server sedang sibuk memproses media lain, coba lagi sebentar');
@@ -2517,6 +2597,12 @@ async function liveConvertMedia(buffer, opts) {
     // CRF 18 = nyaris tanpa penurunan kualitas; maxrate menjaga ukuran 20 dtk tetap di bawah batas berkas.
     const vcodec = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '16M', '-bufsize', '32M', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
     let outFile, outType, outKind;
+    if (LIVE_ON_VERCEL) {
+      // Batasi bitrate agar hasil muat dalam respons Vercel.
+      const cap = String(Math.max(300000, Math.floor(LIVE_INLINE_MAX_BYTES * 0.85 * 8 / dur) - 192000));
+      vcodec[vcodec.indexOf('-maxrate') + 1] = cap;
+      vcodec[vcodec.indexOf('-bufsize') + 1] = cap;
+    }
 
     if (!opts.live) {
       // Foto Live nonaktif -> foto diam
@@ -4818,6 +4904,26 @@ const htmlTemplate = `<!DOCTYPE html>
             <div><div class="live-opt-title">Foto Live</div><div id="live-mode-sub" class="live-opt-sub">Aktif - hasil bergerak seperti video singkat</div></div>
             <button type="button" id="live-toggle-live" class="live-switch on" role="switch" aria-checked="true" aria-label="Foto Live aktif atau nonaktif" onclick="toggleLiveMode()"><i></i></button>
           </div>
+          <div class="live-opt-row" id="live-motion-row">
+            <div><div class="live-opt-title">Mode Live TikTok (Motion Photo)</div><div class="live-opt-sub">Hasil berupa foto yang bisa bergerak, untuk HP Android</div></div>
+            <button type="button" id="live-toggle-motion" class="live-switch on" role="switch" aria-checked="true" aria-label="Mode Motion Photo" onclick="toggleLiveMotion()"><i></i></button>
+          </div>
+          <div id="live-motion-opts" style="display:flex; flex-direction:column; gap:10px;">
+            <div>
+              <div class="live-opt-title">Panjang gerak</div>
+              <div id="live-motion-chips" class="live-chips c3">
+                <button type="button" class="live-chip" data-sec="1.5" onclick="setLiveMotionLen(1.5)">1,5 dtk</button>
+                <button type="button" class="live-chip" data-sec="2" onclick="setLiveMotionLen(2)">2 dtk</button>
+                <button type="button" class="live-chip active" data-sec="3" onclick="setLiveMotionLen(3)">3 dtk</button>
+              </div>
+            </div>
+            <div>
+              <div class="live-opt-title">Titik berhenti: <span id="live-stop-value">3,0 dtk</span></div>
+              <input type="range" id="live-stop-range" min="0.5" max="3" step="0.1" value="3" oninput="setLiveStopAt(this.value)" aria-label="Titik berhenti foto live" style="width:100%; accent-color:#8b5cf6;">
+              <div id="live-motion-sub" class="live-opt-sub"></div>
+              <button type="button" id="live-motion-try" class="btn btn-ghost btn-xs" onclick="previewLiveMotion()" style="margin-top:6px;">Coba putar</button>
+            </div>
+          </div>
           <div id="live-duration-wrap">
             <div class="live-opt-title">Durasi</div>
             <div id="live-duration-chips" class="live-chips">
@@ -4892,7 +4998,8 @@ const htmlTemplate = `<!DOCTYPE html>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.6 2h-3.2v13.2a2.9 2.9 0 1 1-2-2.76V9.1a6.1 6.1 0 1 0 5.2 6.04V8.6a7.4 7.4 0 0 0 4.3 1.37V6.8a4.3 4.3 0 0 1-4.3-4.3V2z"/></svg>
           Buka di TikTok
         </button>
-        <div class="live-opt-sub" style="text-align:center;">Di HP akan muncul menu bagikan, pilih TikTok. Jika tidak tersedia, media disimpan lalu aplikasi TikTok dibuka dan Anda tinggal memilihnya dari galeri.<br><b>Agar tetap HD:</b> sebelum memposting di TikTok, buka <b>Opsi lainnya</b> lalu aktifkan <b>Unggah kualitas tinggi (HD)</b>.</div>
+        <div id="live-motion-help" class="live-note hide">Tombol TikTok akan menyimpan foto berakhiran .MP.jpg. Di TikTok tekan <b>+</b> lalu <b>Unggah</b>, dan pilih foto itu <b>langsung dari galeri</b> (jangan lewat menu Bagikan). Jika muncul label/ikon <b>Live</b>, foto live aktif. Dukungan ikon ini ditentukan TikTok dan berbeda tiap HP. iPhone tidak mendukung format ini.</div>
+        <div id="live-share-help" class="live-opt-sub" style="text-align:center;">Di HP akan muncul menu bagikan, pilih TikTok. Jika tidak tersedia, media disimpan lalu aplikasi TikTok dibuka dan Anda tinggal memilihnya dari galeri.<br><b>Agar tetap HD:</b> sebelum memposting di TikTok, buka <b>Opsi lainnya</b> lalu aktifkan <b>Unggah kualitas tinggi (HD)</b>.</div>
       </div>
     </div>
 
@@ -8318,8 +8425,195 @@ let liveOptPause = false;   // berhenti lalu ulang
 let liveOptPlay = 3;        // lama gerak (detik)
 let liveOptStop = 2;        // lama berhenti (detik)
 let liveResumeTimer = null;
-const LIVE_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const LIVE_MAX_VIDEO_BYTES = 22 * 1024 * 1024;
+const LIVE_MAX_IMAGE_BYTES = 40 * 1024 * 1024;
+const LIVE_MAX_VIDEO_BYTES = 500 * 1024 * 1024;
+const LIVE_SEND_MAX_BYTES = 3 * 1024 * 1024; // di atas ini otomatis dipotong/dikecilkan (batas Vercel 4,5MB)
+let liveSelectedFile = null;
+let liveOptMotion = true;
+let liveMotionLen = 3;
+let liveStopAt = 3;
+let liveResultMotion = false;
+let liveResultVideoBlob = null;
+let livePreviewTimer = null;
+
+function liveMotionActive() { return liveOptLive && liveOptMotion; }
+function liveStopMax() {
+  if (liveSelectedKind !== 'video') return 3;
+  return liveSrcDuration > 0 ? liveSrcDuration : 3;
+}
+function liveSec(n) { return (Math.round(n * 10) / 10).toFixed(1).replace('.', ',') + ' dtk'; }
+function toggleLiveMotion() { liveOptMotion = !liveOptMotion; refreshLiveOptions(); }
+function setLiveMotionLen(v) { liveMotionLen = Number(v) || 3; refreshLiveOptions(); }
+function setLiveStopAt(v) {
+  liveStopAt = Number(v) || 3;
+  refreshLiveOptions();
+  const vid = document.getElementById('live-preview-video');
+  if (liveSelectedKind === 'video' && vid) { stopLivePreview(); vid.currentTime = Math.max(0, liveStopAt - 0.05); }
+}
+function stopLivePreview() {
+  if (livePreviewTimer) { clearInterval(livePreviewTimer); livePreviewTimer = null; }
+  const vid = document.getElementById('live-preview-video');
+  if (vid) vid.pause();
+}
+function previewLiveMotion() {
+  const vid = document.getElementById('live-preview-video');
+  if (liveSelectedKind !== 'video' || !vid) return;
+  stopLivePreview();
+  vid.loop = false;
+  vid.currentTime = Math.max(0, liveStopAt - liveMotionLen);
+  vid.play().catch(function() {});
+  livePreviewTimer = setInterval(function() {
+    if (vid.ended || vid.currentTime >= liveStopAt - 0.05) { stopLivePreview(); vid.currentTime = Math.max(0, liveStopAt - 0.05); }
+  }, 30);
+}
+function refreshLiveMotionUi() {
+  const sw = document.getElementById('live-toggle-motion');
+  if (!sw) return;
+  sw.classList.toggle('on', liveOptMotion); sw.setAttribute('aria-checked', String(liveOptMotion));
+  document.getElementById('live-motion-row').classList.toggle('live-dis', !liveOptLive);
+  const on = liveMotionActive();
+  document.getElementById('live-motion-opts').style.display = on ? 'flex' : 'none';
+  ['live-duration-wrap', 'live-loop-row', 'live-pause-block'].forEach(function(id) { document.getElementById(id).style.display = on ? 'none' : ''; });
+  if (!on) return;
+  const max = Math.max(0.5, Math.floor(liveStopMax() * 10) / 10);
+  liveStopAt = Math.max(0.5, Math.min(liveStopAt, max));
+  const range = document.getElementById('live-stop-range');
+  range.max = max; range.value = liveStopAt;
+  document.getElementById('live-stop-value').innerText = liveSec(liveStopAt);
+  document.querySelectorAll('#live-motion-chips .live-chip').forEach(function(c) { c.classList.toggle('active', Number(c.getAttribute('data-sec')) === liveMotionLen); });
+  const isVideo = liveSelectedKind === 'video';
+  document.getElementById('live-motion-chips').parentNode.style.display = liveSelectedKind === 'image' ? 'none' : '';
+  document.getElementById('live-motion-try').style.display = isVideo ? '' : 'none';
+  document.getElementById('live-motion-sub').innerText = liveSelectedKind === 'image'
+    ? 'Foto bergerak (zoom halus) lalu berhenti setelah ' + liveSec(liveStopAt) + '.'
+    : 'Bergerak dari ' + liveSec(Math.max(0, liveStopAt - liveMotionLen)) + ' sampai ' + liveSec(liveStopAt) + ', lalu berhenti di gambar itu.';
+  document.getElementById('live-src-info').classList.add('hide');
+}
+
+// ---- Potong / kecilkan otomatis di HP, sebelum dikirim ke server ----
+function liveReadDataUrl(blob) {
+  return new Promise(function(resolve, reject) {
+    const r = new FileReader();
+    r.onload = function() { resolve(String(r.result || '')); };
+    r.onerror = function() { reject(new Error('Gagal membaca berkas.')); };
+    r.readAsDataURL(blob);
+  });
+}
+function liveWaitEvent(el, name, ms) {
+  return new Promise(function(resolve, reject) {
+    const t = setTimeout(function() { done(new Error('Video tidak bisa dibaca di browser ini. Gunakan MP4 (H.264).')); }, ms);
+    function done(err) { clearTimeout(t); el.removeEventListener(name, ok); el.removeEventListener('error', bad); if (err) reject(err); else resolve(); }
+    function ok() { done(); }
+    function bad() { done(new Error('Video tidak bisa dibaca di browser ini. Gunakan MP4 (H.264).')); }
+    el.addEventListener(name, ok); el.addEventListener('error', bad);
+  });
+}
+async function liveRecordSegment(file, start, end, audioCtx, bitrate) {
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) throw new Error('Browser ini tidak bisa memotong video otomatis. Gunakan Chrome terbaru.');
+  const url = URL.createObjectURL(file);
+  const v = document.createElement('video');
+  let timer = null, stream = null;
+  try {
+    v.preload = 'auto'; v.playsInline = true; v.src = url;
+    await liveWaitEvent(v, 'loadeddata', 30000);
+    if (start > 0.01) { const seeked = liveWaitEvent(v, 'seeked', 15000); v.currentTime = start; await seeked; }
+    const k = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(2, Math.round(v.videoWidth * k / 2) * 2);
+    canvas.height = Math.max(2, Math.round(v.videoHeight * k / 2) * 2);
+    const g = canvas.getContext('2d');
+    g.drawImage(v, 0, 0, canvas.width, canvas.height);
+    stream = canvas.captureStream(30);
+    let hasAudio = false;
+    if (audioCtx && audioCtx.state === 'running') {
+      try {
+        const dest = audioCtx.createMediaStreamDestination();
+        audioCtx.createMediaElementSource(v).connect(dest);
+        dest.stream.getAudioTracks().forEach(function(t) { stream.addTrack(t); });
+        hasAudio = true;
+      } catch (e) {}
+    }
+    v.muted = !hasAudio;
+    const types = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    const mime = types.find(function(t) { return MediaRecorder.isTypeSupported(t); }) || '';
+    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: bitrate, audioBitsPerSecond: 96000 });
+    const chunks = [];
+    rec.ondataavailable = function(e) { if (e.data && e.data.size) chunks.push(e.data); };
+    const stopped = new Promise(function(resolve) { rec.onstop = resolve; });
+    try { await v.play(); } catch (e) { v.muted = true; await v.play(); }
+    rec.start(250);
+    const startedAt = Date.now();
+    await new Promise(function(resolve) {
+      timer = setInterval(function() {
+        g.drawImage(v, 0, 0, canvas.width, canvas.height);
+        if (v.ended || v.currentTime >= end || Date.now() - startedAt > (end - start) * 3000 + 10000) resolve();
+      }, 33);
+    });
+    clearInterval(timer); v.pause(); rec.stop(); await stopped;
+    // Tipe tanpa parameter codecs agar data URL bisa dibaca server.
+    return new Blob(chunks, { type: (rec.mimeType || mime).indexOf('mp4') > -1 ? 'video/mp4' : 'video/webm' });
+  } finally {
+    if (timer) clearInterval(timer);
+    if (stream) stream.getTracks().forEach(function(t) { t.stop(); });
+    v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url);
+  }
+}
+async function liveShrinkImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise(function(resolve, reject) { img.onload = resolve; img.onerror = function() { reject(new Error('Foto tidak bisa dibaca.')); }; img.src = url; });
+    let side = 1920;
+    for (let i = 0; i < 4; i++) {
+      const k = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      const blob = await new Promise(function(resolve) { c.toBlob(resolve, 'image/jpeg', 0.9); });
+      if (blob && blob.size <= LIVE_SEND_MAX_BYTES) return blob;
+      side = Math.round(side * 0.75);
+    }
+    throw new Error('Foto terlalu besar untuk diproses.');
+  } finally { URL.revokeObjectURL(url); }
+}
+// Hasil: { media, kind, stopAt, motionLen }
+async function livePreparePayload(audioCtx, onStatus) {
+  const file = liveSelectedFile;
+  const motion = liveMotionActive();
+  const out = { kind: liveSelectedKind, stopAt: liveStopAt, motionLen: liveMotionLen };
+  let blob = file;
+  if (file.size > LIVE_SEND_MAX_BYTES) {
+    if (file.type === 'image/gif') throw new Error('GIF maksimal 3MB. Gunakan video MP4 untuk yang lebih besar.');
+    if (liveSelectedKind === 'image') {
+      onStatus('Mengecilkan foto otomatis...');
+      blob = await liveShrinkImage(file);
+    } else {
+      const srcDur = liveSrcDuration > 0 ? liveSrcDuration : 0;
+      let start = 0;
+      let end = !liveOptLive ? 0.5 : (liveOptPause ? liveOptPlay : liveOptDuration);
+      if (motion) { end = liveStopAt; start = Math.max(0, end - liveMotionLen); }
+      if (srcDur) end = Math.min(end, srcDur);
+      const len = Math.max(0.3, end - start);
+      onStatus('Video besar, dipotong otomatis (' + liveSec(len) + '). Jangan tutup atau pindah halaman.');
+      let rate = Math.min(8000000, Math.floor(LIVE_SEND_MAX_BYTES * 8 * 0.8 / len));
+      for (let i = 0; i < 3; i++) {
+        blob = await liveRecordSegment(file, start, end, audioCtx, rate);
+        if (blob.size <= LIVE_SEND_MAX_BYTES) break;
+        rate = Math.floor(rate * 0.55);
+      }
+      if (blob.size > LIVE_SEND_MAX_BYTES) throw new Error('Video masih terlalu besar, pilih durasi yang lebih pendek.');
+      out.stopAt = len; out.motionLen = len;
+    }
+  }
+  out.media = await liveReadDataUrl(blob);
+  return out;
+}
+function liveBase64ToBlob(b64, type) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: type });
+}
 const LIVE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const LIVE_VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime', 'video/ogg'];
 
@@ -8395,6 +8689,7 @@ function refreshLiveOptions() {
   }
   info.innerText = msg;
   info.classList.toggle('hide', !msg);
+  refreshLiveMotionUi();
 }
 
 function applyLiveResultPlayback(data) {
@@ -8446,6 +8741,13 @@ async function openLiveInTikTok() {
   const btn = document.getElementById('btn-live-tiktok');
   if (btn) btn.disabled = true;
   try {
+    if (liveResultMotion) {
+      // Menu Bagikan bisa membuang bagian video, jadi simpan dulu lalu pilih dari galeri.
+      await downloadLiveResult();
+      showToast('Tersimpan. Di TikTok: + lalu Unggah, pilih foto ini dari galeri.', 'success', 6000);
+      setTimeout(openTikTokApp, 1200);
+      return;
+    }
     const blob = liveResultBlob || await (await fetch(liveResultUrl)).blob();
     const type = liveResultContentType || blob.type || '';
     const file = new File([blob], 'foto-live-' + Date.now() + '.' + liveFileExtFromType(type), { type: type || blob.type });
@@ -8496,34 +8798,37 @@ function processLiveFile(file) {
   const isImage = LIVE_IMAGE_TYPES.indexOf(file.type) > -1;
   const isVideo = LIVE_VIDEO_TYPES.indexOf(file.type) > -1;
   if (!isImage && !isVideo) { showToast('Format tidak didukung. Gunakan foto PNG, JPG, WEBP, GIF atau video MP4, WEBM, MOV.', 'error'); return; }
-  if (isImage && file.size > LIVE_MAX_IMAGE_BYTES) { showToast('Ukuran foto maksimal 10MB.', 'error'); return; }
-  if (isVideo && file.size > LIVE_MAX_VIDEO_BYTES) { showToast('Ukuran video maksimal 22MB.', 'error'); return; }
-  const reader = new FileReader();
-  reader.onload = function() {
-    liveSelectedDataUrl = String(reader.result || '');
-    liveSelectedFileName = file.name || (isVideo ? 'video.mp4' : 'foto.png');
-    liveSelectedKind = isVideo ? 'video' : 'image';
-    liveResultUrl = '';
-    const img = document.getElementById('live-preview-img');
-    const vid = document.getElementById('live-preview-video');
-    if (isVideo) {
-      img.classList.add('hide'); img.removeAttribute('src');
-      vid.classList.remove('hide'); vid.src = liveSelectedDataUrl; liveSrcDuration = 0;
-      vid.onloadedmetadata = function() { liveSrcDuration = Number(vid.duration) || 0; refreshLiveOptions(); };
-      vid.load();
-    } else {
-      vid.classList.add('hide'); vid.removeAttribute('src');
-      img.classList.remove('hide'); img.src = liveSelectedDataUrl; liveSrcDuration = 0;
-    }
-    document.getElementById('live-preview-wrap').classList.remove('hide');
-    document.getElementById('live-dropzone-empty').classList.add('hide');
-    document.getElementById('live-file-info').innerText = liveSelectedFileName + ' • ' + (isVideo ? 'Video' : 'Foto') + ' • ' + liveFormatBytes(file.size);
-    document.getElementById('live-result-container').classList.add('hide');
-    document.getElementById('btn-publish-live').disabled = false;
-    refreshLiveOptions();
-  };
-  reader.onerror = function() { showToast('Gagal membaca berkas.', 'error'); };
-  reader.readAsDataURL(file);
+  if (isImage && file.size > LIVE_MAX_IMAGE_BYTES) { showToast('Ukuran foto maksimal 40MB.', 'error'); return; }
+  if (isVideo && file.size > LIVE_MAX_VIDEO_BYTES) { showToast('Ukuran video maksimal 500MB.', 'error'); return; }
+  stopLivePreview();
+  if (liveSelectedDataUrl) URL.revokeObjectURL(liveSelectedDataUrl);
+  liveSelectedFile = file;
+  liveSelectedDataUrl = URL.createObjectURL(file); // hanya untuk pratinjau, data dibaca saat dipublikasikan
+  liveSelectedFileName = file.name || (isVideo ? 'video.mp4' : 'foto.png');
+  liveSelectedKind = isVideo ? 'video' : 'image';
+  liveResultUrl = ''; liveSrcDuration = 0; liveStopAt = 3;
+  const img = document.getElementById('live-preview-img');
+  const vid = document.getElementById('live-preview-video');
+  if (isVideo) {
+    img.classList.add('hide'); img.removeAttribute('src');
+    vid.classList.remove('hide'); vid.src = liveSelectedDataUrl;
+    vid.onloadedmetadata = function() {
+      liveSrcDuration = isFinite(vid.duration) ? vid.duration : 0;
+      liveStopAt = Math.min(3, liveSrcDuration || 3);
+      refreshLiveOptions();
+    };
+    vid.load();
+  } else {
+    vid.classList.add('hide'); vid.removeAttribute('src');
+    img.classList.remove('hide'); img.src = liveSelectedDataUrl;
+  }
+  document.getElementById('live-preview-wrap').classList.remove('hide');
+  document.getElementById('live-dropzone-empty').classList.add('hide');
+  document.getElementById('live-file-info').innerText = liveSelectedFileName + ' • ' + (isVideo ? 'Video' : 'Foto') + ' • ' + liveFormatBytes(file.size)
+    + (file.size > LIVE_SEND_MAX_BYTES ? ' • akan dipotong/dikecilkan otomatis' : '');
+  document.getElementById('live-result-container').classList.add('hide');
+  document.getElementById('btn-publish-live').disabled = false;
+  refreshLiveOptions();
 }
 
 function handleLiveFileSelect(e) {
@@ -8539,6 +8844,9 @@ function handleLiveDrop(e) {
 }
 
 function clearLive() {
+  stopLivePreview();
+  if (liveSelectedDataUrl) URL.revokeObjectURL(liveSelectedDataUrl);
+  liveSelectedFile = null; liveResultMotion = false; liveResultVideoBlob = null; liveStopAt = 3;
   liveSelectedDataUrl = ''; liveSelectedFileName = ''; liveSelectedKind = ''; liveResultUrl = ''; liveResultBlob = null; liveSrcDuration = 0;
   const clearMedia = (id) => { const el = document.getElementById(id); if (el) { el.classList.add('hide'); el.removeAttribute('src'); } };
   clearMedia('live-preview-img'); clearMedia('live-preview-video');
@@ -8554,6 +8862,16 @@ function clearLive() {
 
 async function downloadLiveResult() {
   if (!liveResultUrl) { showToast('Belum ada media hasil.', 'error'); return; }
+  if (liveResultMotion && liveResultBlob) {
+    // iPhone tidak mengenali Motion Photo, jadi yang disimpan videonya.
+    const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+    const m = document.createElement('a');
+    m.href = URL.createObjectURL(ios ? liveResultVideoBlob : liveResultBlob);
+    m.download = 'BANGGUS_' + Date.now() + (ios ? '.mp4' : '.MP.jpg');
+    document.body.appendChild(m); m.click(); m.remove();
+    setTimeout(function() { URL.revokeObjectURL(m.href); }, 4000);
+    return;
+  }
   try {
     const blob = liveResultBlob || await (await fetch(liveResultUrl)).blob();
     const type = liveResultContentType || blob.type || '';
@@ -8577,6 +8895,12 @@ async function handlePublishLive() {
   const logText = document.getElementById('live-log-text');
   const progressFill = document.getElementById('live-progress-fill');
   btn.disabled = true; btnText.innerText = 'Memproses...';
+  stopLivePreview();
+  // AudioContext harus dibuat langsung saat tombol ditekan agar suara ikut terekam.
+  let audioCtx = null;
+  if (liveSelectedKind === 'video' && liveSelectedFile && liveSelectedFile.size > LIVE_SEND_MAX_BYTES) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (e) {}
+  }
   loadingEl.classList.remove('hide'); progressFill.style.width = '8%';
   statusText.innerText = 'Menyiapkan'; logText.innerText = 'Menyiapkan berkas...';
   document.getElementById('live-result-container').classList.add('hide');
@@ -8592,30 +8916,48 @@ async function handlePublishLive() {
     if (quotaData.liveInfo) applyLiveInfo(quotaData.liveInfo);
     statusText.innerText = liveSelectedKind === 'video' ? 'Menyiapkan video...' : (liveOptLive ? 'Membuat foto live...' : 'Meningkatkan kualitas foto...');
     logText.innerText = liveSelectedKind === 'video' ? 'Memproses video...' : 'Memproses foto...';
+    const prepared = await livePreparePayload(audioCtx, function(t) { logText.innerText = t; });
+    logText.innerText = 'Mengirim ke server...';
     const genRes = await fetch('/api/live/publish', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: loggedInUsername, kind: liveSelectedKind, media: liveSelectedDataUrl, fileName: liveSelectedFileName, duration: liveOptDuration, live: liveOptLive, loop: liveOptLoop, pause: liveOptPause, playLen: liveOptPlay, pauseLen: liveOptStop })
+      body: JSON.stringify({ username: loggedInUsername, kind: prepared.kind, media: prepared.media, motion: liveMotionActive(), stopAt: prepared.stopAt, motionLen: prepared.motionLen, fileName: liveSelectedFileName, duration: liveOptDuration, live: liveOptLive, loop: liveOptLoop, pause: liveOptPause, playLen: liveOptPlay, pauseLen: liveOptStop })
     });
-    const data = await genRes.json();
+    const data = await genRes.json().catch(function() { throw new Error('Server menolak permintaan (kode ' + genRes.status + ').'); });
+    const mediaData = data.mediaData || '';
+    delete data.mediaData;
     showApiResp(document.getElementById('live-api-response'), data, 'Foto Live', 'fotolive');
-    if (data.success && data.mediaUrl) {
+    if (data.success && (mediaData || data.mediaUrl)) {
       progressFill.style.width = '100%'; statusText.innerText = 'Berhasil'; logText.innerText = 'Media tampil di panel';
-      liveResultUrl = data.mediaUrl;
+      if (liveResultUrl.indexOf('blob:') === 0) URL.revokeObjectURL(liveResultUrl);
+      const inlineBlob = mediaData ? liveBase64ToBlob(mediaData, data.contentType) : null;
+      liveResultUrl = inlineBlob ? URL.createObjectURL(inlineBlob) : data.mediaUrl;
+      liveResultMotion = data.kind === 'motion';
+      liveResultVideoBlob = liveResultMotion ? inlineBlob.slice(inlineBlob.size - data.videoLength, inlineBlob.size, 'video/mp4') : null;
+      document.getElementById('live-motion-help').classList.toggle('hide', !liveResultMotion);
+      document.getElementById('live-share-help').style.display = liveResultMotion ? 'none' : '';
       liveResultContentType = data.contentType || '';
       const rimg = document.getElementById('live-result-img');
       const rvid = document.getElementById('live-result-video');
-      if (data.kind === 'video') {
+      rvid.onended = null; rvid.ontimeupdate = null; rvid.removeAttribute('poster');
+      if (liveResultMotion) {
         rimg.classList.add('hide'); rimg.removeAttribute('src');
-        rvid.classList.remove('hide'); rvid.src = data.mediaUrl; rvid.load();
+        rvid.classList.remove('hide'); rvid.poster = liveResultUrl; rvid.loop = false; rvid.muted = true;
+        rvid.src = URL.createObjectURL(liveResultVideoBlob);
+        // Bergerak, berhenti di titik yang dipilih, lalu diulang.
+        rvid.onended = function() { setTimeout(function() { if (liveResultMotion && rvid.ended) rvid.play().catch(function() {}); }, 2000); };
+        rvid.play().catch(function() {});
+      } else if (data.kind === 'video') {
+        rimg.classList.add('hide'); rimg.removeAttribute('src');
+        rvid.classList.remove('hide'); rvid.src = liveResultUrl; rvid.load();
         applyLiveResultPlayback(data);
       } else {
         rvid.classList.add('hide'); rvid.removeAttribute('src');
-        rimg.classList.remove('hide'); rimg.src = data.mediaUrl;
+        rimg.classList.remove('hide'); rimg.src = liveResultUrl;
       }
-      document.getElementById('live-kind-chip').innerText = data.kind === 'video' ? 'Video' : (data.upscaled ? 'Foto HD' : 'Foto');
-      document.getElementById('live-dur-chip').innerText = data.kind === 'video' ? ((data.duration || liveOptDuration) + ' dtk' + (data.pause ? ' • berhenti-ulang' : (data.loop ? ' • loop' : ''))) : 'Foto diam';
-      liveResultBlob = null; prefetchLiveBlob();
+      document.getElementById('live-kind-chip').innerText = data.kind === 'motion' ? 'Motion Photo' : data.kind === 'video' ? 'Video' : (data.upscaled ? 'Foto HD' : 'Foto');
+      document.getElementById('live-dur-chip').innerText = data.kind === 'motion' ? (liveSec(data.motionDuration) + ' gerak') : data.kind === 'video' ? ((data.duration || liveOptDuration) + ' dtk' + (data.pause ? ' • berhenti-ulang' : (data.loop ? ' • loop' : ''))) : 'Foto diam';
+      liveResultBlob = inlineBlob; if (!inlineBlob) prefetchLiveBlob();
       if (data.warning) showToast(data.warning, 'warning', 6000);
       document.getElementById('live-size-chip').innerText = liveFormatBytes((data.sizeKB || 0) * 1024);
       document.getElementById('live-file-chip').innerText = data.fileName || liveSelectedFileName;
@@ -8643,6 +8985,7 @@ async function handlePublishLive() {
     setTimeout(function() { loadingEl.classList.add('hide'); }, 2800);
   } finally {
     if (liveProgressTimer) { clearInterval(liveProgressTimer); liveProgressTimer = null; }
+    if (audioCtx) audioCtx.close().catch(function() {});
     btn.disabled = !liveSelectedDataUrl; btnText.innerText = 'Publikasikan';
   }
 }
@@ -12907,6 +13250,7 @@ const server = http.createServer(async (req, res) => {
       const pauseOn = liveOn && (payload.pause === true || String(payload.pause) === 'true');
       const playLen = normalizeLivePlayLen(payload.playLen);
       const pauseLen = normalizeLivePauseLen(payload.pauseLen);
+      const motionOn = liveOn && (payload.motion === true || String(payload.motion) === 'true');
 
       if (kind === 'image') {
         if (LIVE_IMAGE_MIMES.indexOf(contentType) === -1) return jsonResponse(res, 400, { success: false, message: 'Format foto tidak didukung. Gunakan PNG, JPG, WEBP, atau GIF.' });
@@ -12926,9 +13270,10 @@ const server = http.createServer(async (req, res) => {
       let resultContentType = contentType;
       let upscaled = false;
       let outKind = kind, converted = false, warning = '';
+      let videoLength = 0, motionDur = 0;
       try {
         // Foto di-HD-kan seperti fitur HD Foto; GIF dan video ditampilkan langsung tanpa perbandingan sebelum/sesudah.
-        if (kind === 'image' && contentType !== 'image/gif') {
+        if (!motionOn && kind === 'image' && contentType !== 'image/gif') {
           const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg';
           const up = await upscaleImage(buffer, { contentType, filename: 'live.' + ext, resolusi: UPSCALE_RESOLUSI });
           resultBuffer = up.buffer;
@@ -12938,7 +13283,12 @@ const server = http.createServer(async (req, res) => {
         // Durasi / loop / foto diam: video & GIF selalu diproses; foto diproses bila mode Foto Live aktif.
         const animatedSrc = kind === 'video' || contentType === 'image/gif';
         await liveFfmpegReady;
-        if (animatedSrc || liveOn) {
+        if (motionOn) {
+          if (!liveFfmpegOk) throw safeErr('Motion Photo membutuhkan ffmpeg di server (npm i ffmpeg-static ffprobe-static)');
+          const mp = await liveMakeMotionPhoto(buffer, { kind, contentType, stopAt: payload.stopAt, motionLen: payload.motionLen });
+          resultBuffer = mp.buffer; resultContentType = 'image/jpeg'; outKind = 'motion'; converted = true;
+          videoLength = mp.videoLength; motionDur = mp.duration;
+        } else if (animatedSrc || liveOn) {
           if (liveFfmpegOk) {
             const conv = await liveConvertMedia(resultBuffer, { kind, contentType: resultContentType, duration, live: liveOn, loop: loopOn, pause: pauseOn, playLen, pauseLen });
             resultBuffer = conv.buffer; resultContentType = conv.contentType; outKind = conv.outKind; converted = true;
@@ -12946,11 +13296,14 @@ const server = http.createServer(async (req, res) => {
             warning = 'ffmpeg tidak dapat dijalankan di server: durasi, loop & foto diam hanya berlaku di pemutar panel.';
           }
         }
-        const token = liveTempStore(resultBuffer, resultContentType);
-        const mediaUrl = '/live-tmp/' + token;
+        // Hasil kecil dikirim langsung di respons: di Vercel, request berikutnya bisa masuk ke instance lain.
+        let mediaData = '', mediaUrl = '';
+        if (resultBuffer.length <= LIVE_INLINE_MAX_BYTES) mediaData = resultBuffer.toString('base64');
+        else if (LIVE_ON_VERCEL) throw safeErr('Hasil terlalu besar untuk Vercel, pilih durasi yang lebih pendek');
+        else mediaUrl = '/live-tmp/' + liveTempStore(resultBuffer, resultContentType);
 
         const orderId = generateOrderId('LV');
-        const detailKind = 'Foto Live • ' + (outKind === 'video' ? 'Video' : 'Foto' + (upscaled ? ' HD' : '')) + (liveOn ? (' • ' + duration + ' dtk' + (pauseOn ? (' • gerak ' + playLen + 's/berhenti ' + pauseLen + 's') : (loopOn ? ' • loop' : ''))) : ' • diam');
+        const detailKind = motionOn ? ('Foto Live • Motion Photo • ' + motionDur + ' dtk') : 'Foto Live • ' + (outKind === 'video' ? 'Video' : 'Foto' + (upscaled ? ' HD' : '')) + (liveOn ? (' • ' + duration + ' dtk' + (pauseOn ? (' • gerak ' + playLen + 's/berhenti ' + pauseLen + 's') : (loopOn ? ' • loop' : ''))) : ' • diam');
         await saveOrderToDb(orderId, {
           orderId, username: requester, type: 'fotolive',
           detail: detailKind + ' • ' + Math.round(buffer.length / 1024) + 'KB' + (upscaled ? (' → ' + Math.round(resultBuffer.length / 1024) + 'KB') : '') + (fileName ? (' • ' + fileName) : ''),
@@ -12962,7 +13315,7 @@ const server = http.createServer(async (req, res) => {
         const total = afterUser ? Number(afterUser.baseQuota || BASE_QUOTA) + Number(afterUser.bonusQuota || 0) : quota.totalQuota;
         jsonResponse(res, 200, {
           success: true, message: 'Foto Live berhasil ditampilkan.', orderId,
-          kind: outKind, mediaUrl, contentType: resultContentType, fileName, duration, live: liveOn, loop: pauseOn ? true : loopOn, pause: pauseOn, playLen, pauseLen, converted, warning,
+          kind: outKind, mediaUrl, mediaData, videoLength, motionDuration: motionDur, contentType: resultContentType, fileName, duration, live: liveOn, loop: pauseOn ? true : loopOn, pause: pauseOn, playLen, pauseLen, converted, warning,
           sizeKB: Math.round(resultBuffer.length / 1024), originalSizeKB: Math.round(buffer.length / 1024), upscaled,
           result: { orderId, kind: outKind, fileName, duration, live: liveOn, loop: loopOn, sizeKB: Math.round(resultBuffer.length / 1024) },
           quotaInfo: { usedQuota: used, bonusQuota: (afterUser && afterUser.bonusQuota) || 0, totalQuota: total, remainingRequests: Math.max(0, (total - used) * 10), isAdmin: !!(afterUser && afterUser.isAdmin), isVip: !!(afterUser && isVipActiveUser(afterUser)) }
