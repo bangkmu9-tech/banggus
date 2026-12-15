@@ -11903,6 +11903,13 @@ async function kyzzCallModel(slug, prompt) {
       let data = null; try { data = JSON.parse(raw); } catch (e) { data = null; }
       if (!r.ok) {
         lastErr = new Error('HTTP ' + r.status + ': ' + raw.slice(0, 200));
+        // 403 + code SQLI/WAF = filter keamanan upstream salah mengira isi prompt (kode/teks) sebagai SQL injection.
+        // Mengirim ulang payload yang sama pasti ditolak lagi, jadi langsung hentikan dan tandai agar bisa di-fallback.
+        const wafCode = data && data.data && data.data.code ? String(data.data.code) : '';
+        if (r.status === 403 || r.status === 406 || /^(SQLI|XSS|WAF|RCE|LFI)/i.test(wafCode)) {
+          lastErr.wafBlocked = true; lastErr.wafCode = wafCode || ('HTTP' + r.status);
+          break;
+        }
         if (r.status >= 500 || r.status === 429) { await new Promise(rs => setTimeout(rs, 900)); continue; }
         break;
       }
@@ -11919,7 +11926,49 @@ async function kyzzCallModel(slug, prompt) {
     }
   }
   console.error('[BANGGUS AI] Provider gagal (' + slug + '):', lastErr && lastErr.message);
-  throw safeErr('Layanan AI sedang sibuk atau tidak merespons. Coba lagi sebentar lagi atau pilih model lain.');
+  const fail = safeErr('Layanan AI sedang sibuk atau tidak merespons. Coba lagi sebentar lagi atau pilih model lain.');
+  if (lastErr && lastErr.wafBlocked) { fail.wafBlocked = true; fail.wafCode = lastErr.wafCode; }
+  throw fail;
+}
+
+// Prompt ringkas untuk percobaan ulang saat filter upstream memblokir prompt panjang (system prompt + riwayat).
+function banggusCompactSystemPrompt() {
+  return 'Kamu Banggus, asisten AI. Jawab dalam bahasa Indonesia, jelas dan akurat. ' +
+    'Jika pengguna meminta file atau perbaikan kode, tulis hasil LENGKAP dengan format:\n[[FILE:nama-file.ext]]\n(isi file)\n[[/FILE]]\n' +
+    'Tanpa tanda ``` di dalam blok FILE. Setelah blok FILE, jelaskan singkat apa yang diubah.';
+}
+// Versi tanpa pembungkus prompt (dipakai pembacaan dokumen panjang): bila diblokir filter, beralih ke DeepAI.
+async function banggusAskRaw(model, prompt) {
+  try { return await kyzzCallModel(model.providerModel, prompt); }
+  catch (e) {
+    if (!(e && e.wafBlocked)) throw e;
+    console.warn('[BANGGUS AI] Bagian dokumen diblokir filter upstream (' + e.wafCode + '), beralih ke DeepAI...');
+    try { const r = await deepaiChat(prompt); if (r && r.response) return String(r.response); } catch (e2) { /* lanjut */ }
+    throw safeErr('Sebagian isi lampiran ditolak oleh filter keamanan penyedia AI (terdeteksi mirip pola SQL injection). Coba kirim bagian yang lebih kecil, atau pilih model lain.');
+  }
+}
+// Panggil model dengan fallback bertingkat bila diblokir filter keamanan upstream (HTTP 403 / SQLI):
+//   1) prompt normal  ->  2) system prompt ringkas tanpa riwayat  ->  3) provider cadangan (DeepAI).
+async function banggusAskModel(model, systemPrompt, history, userContent) {
+  try {
+    return await kyzzCallModel(model.providerModel, banggusBuildPrompt(systemPrompt, history, userContent));
+  } catch (e1) {
+    if (!(e1 && e1.wafBlocked)) throw e1;
+    console.warn('[BANGGUS AI] Diblokir filter upstream (' + e1.wafCode + ') pada model ' + model.providerModel + ', mencoba prompt ringkas...');
+    try {
+      const t = await kyzzCallModel(model.providerModel, banggusBuildPrompt(banggusCompactSystemPrompt(), [], userContent));
+      console.warn('[BANGGUS AI] Prompt ringkas berhasil: pemicu ada di system prompt/riwayat, bukan di pesan user.');
+      return t;
+    } catch (e2) {
+      if (!(e2 && e2.wafBlocked)) throw e2;
+      console.warn('[BANGGUS AI] Prompt ringkas juga diblokir (pemicu ada di isi pesan/lampiran user), beralih ke DeepAI...');
+      try {
+        const r = await deepaiChat(banggusBuildPrompt(banggusCompactSystemPrompt(), history, userContent));
+        if (r && r.response) return String(r.response);
+      } catch (e3) { /* jatuh ke pesan jelas di bawah */ }
+      throw safeErr('Isi pesan/lampiran ditolak oleh filter keamanan penyedia AI (terdeteksi mirip pola SQL injection). Coba kirim bagian yang lebih kecil, atau pilih model lain.');
+    }
+  }
 }
 // API model hanya menerima satu field "prompt", jadi sistem + riwayat + pesan digabung menjadi satu teks.
 // Batas aman per pemanggilan ke upstream: hasil uji coba, request di atas ~100.000 karakter membuat upstream error,
@@ -11978,7 +12027,7 @@ async function banggusLongRead(systemPrompt, history, userContent, model, instru
       'Jangan mengarang isi di luar teks; jika tidak relevan, jawab singkat "Tidak ada poin penting".\n\n' +
       (notes ? '=== CATATAN DARI BAGIAN SEBELUMNYA ===\n' + notes + '\n\n' : '') +
       '=== BAGIAN ' + (i + 1) + '/' + chunks.length + ' ===\n' + chunks[i];
-    const note = await kyzzCallModel(model.providerModel, readPrompt);
+    const note = await banggusAskRaw(model, readPrompt);
     notes += (notes ? '\n\n' : '') + '[Catatan bagian ' + (i + 1) + ']\n' + String(note).slice(0, 12000);
     if (notes.length > 40000) notes = '[... catatan bagian awal diringkas ...]\n' + notes.slice(-40000);
   }
@@ -11986,7 +12035,7 @@ async function banggusLongRead(systemPrompt, history, userContent, model, instru
     ? 'Berdasarkan seluruh catatan bacaan dokumen di atas, jawab permintaan user berikut secara lengkap, terstruktur, dan jangan mengabaikan bagian yang jauh dari awal dokumen.\nPermintaan user: ' + instruction
     : 'Berdasarkan seluruh catatan bacaan dokumen di atas, buat ringkasan terstruktur: poin utama, fakta penting, kesimpulan, dan langkah tindak lanjut bila relevan.';
   const finalContent = (notes ? '=== CATATAN HASIL PEMBACAAN DOKUMEN PANJANG ===\n' + notes + '\n\n' : '') + tail;
-  return await kyzzCallModel(model.providerModel, banggusBuildPrompt(systemPrompt, history, finalContent));
+  return await banggusAskModel(model, systemPrompt, history, finalContent);
 }
 function banggusSystemPrompt(level) {
   return 'Nama kamu Banggus, asisten AI Banggus. Jika ditanya siapa kamu, jawab: "Halo juga, saya asisten AI Banggus, ada yang bisa dibantu?" ' +
@@ -12457,7 +12506,7 @@ const server = http.createServer(async (req, res) => {
         if (userContent.length > BANGGUS_CHUNK_SOFT_CHARS) {
           answer = await banggusLongRead(systemPrompt, history, userContent, model, prompt);
         } else {
-          answer = await kyzzCallModel(model.providerModel, banggusBuildPrompt(systemPrompt, history, userContent));
+          answer = await banggusAskModel(model, systemPrompt, history, userContent);
         }
       }
       catch (pe) { return banggusJson(res, 502, {success:false,message:publicErr(pe,'Layanan AI sedang bermasalah. Coba lagi nanti.')}); }
