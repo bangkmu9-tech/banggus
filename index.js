@@ -158,6 +158,7 @@ const CHANNEL_VOTE_REFUND_ON_FAIL = false;
 const FEATURE_ACCESS_DEFAULTS = {
   generator: { enabled: true, vipOnly: false },
   hdfoto: { enabled: true, vipOnly: false },
+  fotolive: { enabled: true, vipOnly: false },
   capcutPro: { enabled: true, vipOnly: false },
   instagramLikes: { enabled: true, vipOnly: false },
   channelVote: { enabled: true, vipOnly: false },
@@ -174,7 +175,7 @@ const FEATURE_ACCESS_DEFAULTS = {
   contact: { enabled: true, vipOnly: false }
 };
 // Fitur yang dapat dikontrol admin melalui panel akses fitur.
-const ADMIN_CONTROLLABLE_FEATURES = ['generator', 'hdfoto', 'capcutPro', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
+const ADMIN_CONTROLLABLE_FEATURES = ['generator', 'hdfoto', 'fotolive', 'capcutPro', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
 function resolveFeatureId(id) {
   const s = String(id || '').toLowerCase();
   return ADMIN_CONTROLLABLE_FEATURES.find(f => f.toLowerCase() === s) || null;
@@ -2019,6 +2020,7 @@ const REQUEST_LOG_RULES = [
   { path: '/api/download/spotify',        method: 'GET',  type: 'tools', orderType: 'tools', label: 'Downloader • Spotify' },
   { path: '/api/download/terabox',        method: 'GET',  type: 'tools', orderType: 'tools', label: 'Downloader • Terabox' },
   { path: '/api/hd/upscale',              method: 'POST', type: 'hd', orderType: 'hd',        label: 'HD Foto' },
+  { path: '/api/live/publish',            method: 'POST', type: 'fotolive', orderType: 'fotolive', label: 'Foto Live', detail: (b) => (b.kind === 'video' ? 'Video' : 'Foto') + ' • ' + String(b.fileName || 'media').slice(0, 40) },
   { path: '/api/capcut-pro',              method: 'GET',  type: 'capcut', orderType: 'capcut',    label: 'CapCut Pro' },
   { path: '/api/instagram-likes',         method: 'POST', type: 'ig', orderType: 'instagram-likes', label: 'Instagram Likes', detail: (b) => [b.postUrl || b.target, b.quantity ? ('x' + b.quantity) : ''].filter(Boolean).join(' ') },
   { path: '/api/instagram',               method: 'POST', type: 'ig', orderType: '',               label: 'Instagram',      detail: (b) => { const s = getInstagramService(b.service); return s.label + ' • ' + [b.target || b.postUrl, b.quantity ? ('x' + b.quantity) : ''].filter(Boolean).join(' '); } },
@@ -2255,7 +2257,7 @@ self.addEventListener('install', function() { self.skipWaiting(); });
 self.addEventListener('activate', function(event) { event.waitUntil(self.clients.claim()); });
 
 self.addEventListener('push', function(event) {
-  var data = { title: 'AM PREMIUM', body: 'Notifikasi baru' };
+  var data = { title: 'BANGGUS OFFICIAL', body: 'Notifikasi baru' };
   try { if (event.data) data = Object.assign(data, event.data.json()); } catch (e) { try { data.body = event.data.text(); } catch (e2) {} }
   var ua = self.navigator.userAgent || '';
   var isAppleWebKit = ua.indexOf('Safari') !== -1 && ua.indexOf('Chrome') === -1 && ua.indexOf('Android') === -1 && ua.indexOf('Edg') === -1 && ua.indexOf('Firefox') === -1;
@@ -2277,7 +2279,7 @@ self.addEventListener('push', function(event) {
       };
       if (data.icon) options.icon = data.icon;
       if (data.badge) options.badge = data.badge;
-      return self.registration.showNotification(data.title || 'AM PREMIUM', options);
+      return self.registration.showNotification(data.title || 'BANGGUS OFFICIAL', options);
     })
   );
 });
@@ -2357,6 +2359,194 @@ setInterval(() => {
   for (const [k, v] of hdTempImages) if (v.exp < now) hdTempImages.delete(k);
 }, 60 * 1000).unref();
 const HD_MAX_BYTES = 10 * 1024 * 1024;
+
+// ====== FOTO LIVE (foto / video tampil langsung di panel web, tanpa WhatsApp) ======
+// Memakai limit request yang sama dengan fitur lain lewat consumeFeatureQuota('fotolive'):
+// 1 proses sukses = 1 poin limit = 10 request; gagal = limit dikembalikan otomatis.
+// Media hasil tampil langsung di panel (tanpa perbandingan sebelum/sesudah).
+const LIVE_IMAGE_MAX_BYTES = 10 * 1024 * 1024;   // foto maks 10MB
+const LIVE_VIDEO_MAX_BYTES = 22 * 1024 * 1024;  // video maks 22MB
+const LIVE_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const LIVE_VIDEO_MIMES = ['video/mp4', 'video/webm', 'video/quicktime', 'video/ogg'];
+
+// Penyimpanan sementara agar foto / video hasil punya URL yang langsung tampil di panel.
+const liveTempMedia = new Map();
+function liveTempStore(buffer, contentType) {
+  const token = crypto.randomBytes(16).toString('hex');
+  liveTempMedia.set(token, { buffer, contentType, exp: Date.now() + 10 * 60 * 1000 });
+  return token;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of liveTempMedia) if (v.exp < now) liveTempMedia.delete(k);
+}, 60 * 1000).unref();
+
+function sniffVideoType(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf.slice(0, 4).toString('ascii') === 'OggS') return 'video/ogg';
+  if (buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3) return 'video/webm';
+  if (buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) return 'video/mp4'; // ftyp (mp4 / mov)
+  return null;
+}
+// Parse data URL base64 menjadi { contentType, buffer }; null bila tidak valid.
+function parseDataUrl(raw) {
+  const m = String(raw || '').match(/^data:([^,;]+)(;[^,]*)?,([\s\S]*)$/);
+  if (!m) return null;
+  const params = m[2] || '';
+  if (!/;base64/i.test(params)) return null;
+  let buf;
+  try { buf = Buffer.from(m[3].replace(/\s+/g, ''), 'base64'); } catch (e) { return null; }
+  if (!buf.length) return null;
+  return { contentType: m[1].toLowerCase(), buffer: buf };
+}
+
+// ====== FOTO LIVE: DURASI, LOOP & MODE FOTO DIAM (butuh ffmpeg di server) ======
+// Durasi pilihan: 5 / 10 / 15 / 20 detik. Video dipotong atau diulang sampai durasi terpenuhi,
+// foto bisa dibuat "hidup" (zoom halus), dan mode nonaktif menghasilkan foto diam.
+const LIVE_DURATIONS = [5, 10, 15, 20];
+const LIVE_DEFAULT_DURATION = 5;
+const LIVE_PLAY_LENS = [2, 3, 5];     // lama gerak per putaran (detik)
+const LIVE_PAUSE_LENS = [1, 2, 3];    // lama berhenti per putaran (detik)
+const LIVE_FFMPEG_TIMEOUT = 150 * 1000;
+const LIVE_FFMPEG_MAX_PARALLEL = 2;
+const LIVE_OUTPUT_MAX_BYTES = 60 * 1024 * 1024;
+let liveFfmpegOk = false;
+let liveFfmpegActive = 0;
+execFile('ffmpeg', ['-version'], { timeout: 8000 }, (err) => {
+  liveFfmpegOk = !err;
+  console.log(err
+    ? '[FOTO LIVE] ffmpeg tidak ditemukan: durasi/loop hanya berlaku di pemutar panel. Pasang ffmpeg (apt install ffmpeg / pkg install ffmpeg) agar video benar-benar dipotong/diulang.'
+    : '[FOTO LIVE] ffmpeg siap: konversi durasi, loop & foto diam aktif.');
+});
+function normalizeLiveDuration(v) {
+  const n = Number(v);
+  return LIVE_DURATIONS.indexOf(n) > -1 ? n : LIVE_DEFAULT_DURATION;
+}
+function normalizeLivePlayLen(v) { const n = Number(v); return LIVE_PLAY_LENS.indexOf(n) > -1 ? n : 3; }
+function normalizeLivePauseLen(v) { const n = Number(v); return LIVE_PAUSE_LENS.indexOf(n) > -1 ? n : 2; }
+function liveExtFor(contentType, kind) {
+  const t = String(contentType || '').toLowerCase();
+  if (t.indexOf('mp4') > -1) return 'mp4';
+  if (t.indexOf('webm') > -1) return 'webm';
+  if (t.indexOf('quicktime') > -1) return 'mov';
+  if (t.indexOf('ogg') > -1) return 'ogv';
+  if (t.indexOf('gif') > -1) return 'gif';
+  if (t.indexOf('png') > -1) return 'png';
+  if (t.indexOf('webp') > -1) return 'webp';
+  return kind === 'video' ? 'mp4' : 'jpg';
+}
+async function liveRunFfmpeg(args) {
+  try {
+    await execFileAsync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y'].concat(args), { timeout: LIVE_FFMPEG_TIMEOUT, maxBuffer: 10 * 1024 * 1024 });
+  } catch (e) {
+    console.error('[FOTO LIVE] ffmpeg gagal:', String((e && e.stderr) || (e && e.message) || e).split('\n').slice(-4).join(' | '));
+    throw new Error(e && e.killed ? 'Konversi media terlalu lama' : 'Media tidak dapat dikonversi, coba berkas lain');
+  }
+}
+async function liveProbeSize(file) {
+  const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file], { timeout: 15000 });
+  const m = String(stdout).trim().split(',').map(Number);
+  if (m.length < 2 || !(m[0] > 0) || !(m[1] > 0)) throw new Error('Ukuran media tidak terbaca');
+  return { w: m[0], h: m[1] };
+}
+async function liveProbeDuration(file) {
+  try {
+    const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { timeout: 15000 });
+    const n = parseFloat(String(stdout).trim());
+    return isFinite(n) ? n : 0;
+  } catch (e) { return 0; }
+}
+// ====== KUALITAS HD (agar tidak buram saat diunduh / diunggah ke TikTok) ======
+// Sisi pendek 1080 px, sisi panjang maks 1920 px, rasio asli tetap (tanpa crop). Sumber kecil ikut dinaikkan.
+const LIVE_HD_SHORT = 1080;
+const LIVE_HD_LONG = 1920;
+const LIVE_SCALE_FLAGS = 'lanczos+accurate_rnd+full_chroma_int';
+function liveHdScale(w, h) { return Math.min(LIVE_HD_SHORT / Math.min(w, h), LIVE_HD_LONG / Math.max(w, h)); }
+function liveFitSize(w, h) {
+  const k = liveHdScale(w, h);
+  const even = (n) => Math.max(2, Math.round(n * k / 2) * 2);
+  return { W: even(w), H: even(h) };
+}
+// Filter video: skala ke HD dengan lanczos; sumber yang diperbesar diberi penajaman ringan.
+async function liveHdFilter(file) {
+  const { w, h } = await liveProbeSize(file);
+  const k = liveHdScale(w, h);
+  // Dihitung dari iw/ih di dalam ffmpeg agar video HP yang punya metadata rotasi tidak gepeng.
+  const f = 'min(' + LIVE_HD_SHORT + '/min(iw\\,ih)\\,' + LIVE_HD_LONG + '/max(iw\\,ih))';
+  let vf = "scale=w='round(iw*" + f + "/2)*2':h='round(ih*" + f + "/2)*2':flags=" + LIVE_SCALE_FLAGS;
+  if (k > 1.05) vf += ',unsharp=5:5:0.6:5:5:0.0';
+  return vf;
+}
+// opts: { kind: 'video'|'image', contentType, duration, live, loop, pause, playLen, pauseLen } -> { buffer, contentType, outKind }
+async function liveConvertMedia(buffer, opts) {
+  if (liveFfmpegActive >= LIVE_FFMPEG_MAX_PARALLEL) throw new Error('Server sedang sibuk memproses media lain, coba lagi sebentar');
+  liveFfmpegActive++;
+  let dir = '';
+  try {
+    dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'live-'));
+    const inFile = path.join(dir, 'in.' + liveExtFor(opts.contentType, opts.kind));
+    await fs.promises.writeFile(inFile, buffer);
+    const animatedSrc = opts.kind === 'video' || opts.contentType === 'image/gif';
+    const dur = normalizeLiveDuration(opts.duration);
+    // CRF 18 = nyaris tanpa penurunan kualitas; maxrate menjaga ukuran 20 dtk tetap di bawah batas berkas.
+    const vcodec = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '16M', '-bufsize', '32M', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
+    let outFile, outType, outKind;
+
+    if (!opts.live) {
+      // Foto Live nonaktif -> foto diam
+      if (!animatedSrc) return { buffer, contentType: opts.contentType, outKind: 'image' };
+      outFile = path.join(dir, 'still.jpg'); outType = 'image/jpeg'; outKind = 'image';
+      await liveRunFfmpeg(['-i', inFile, '-frames:v', '1', '-q:v', '2', outFile]);
+    } else if (opts.pause) {
+      // Berhenti lalu ulang (seperti Live Photo): gerak "M" detik, frame terakhir ditahan "P" detik, lalu diulang sampai durasi penuh.
+      const P = normalizeLivePauseLen(opts.pauseLen);
+      let M = Math.max(1, Math.min(normalizeLivePlayLen(opts.playLen), dur - P));
+      const cycleFile = path.join(dir, 'cycle.mp4');
+      if (animatedSrc) {
+        const srcDur = await liveProbeDuration(inFile);
+        if (srcDur > 0 && srcDur < M) M = Math.max(0.5, srcDur);
+        const cargs = ['-t', String(M), '-i', inFile, '-map', '0:v:0', '-map', '0:a:0?',
+          '-vf', (await liveHdFilter(inFile)) + ',tpad=stop_mode=clone:stop_duration=' + P,
+          '-af', 'apad=pad_dur=' + P, '-t', String(M + P), '-r', '30'];
+        cargs.push.apply(cargs, vcodec);
+        cargs.push('-c:a', 'aac', '-b:a', '192k', cycleFile);
+        await liveRunFfmpeg(cargs);
+      } else {
+        const { w, h } = await liveProbeSize(inFile);
+        const { W, H } = liveFitSize(w, h);
+        const fps = 25, mf = Math.round(M * fps), frames = Math.round((M + P) * fps);
+        const vf = 'scale=' + (W * 2) + ':' + (H * 2) + ':flags=' + LIVE_SCALE_FLAGS + ',zoompan=z=\'1+0.08*(1-cos(PI*min(1,on/' + mf + ')))/2\':x=\'iw/2-(iw/zoom/2)\':y=\'ih/2-(ih/zoom/2)\':d=' + frames + ':s=' + W + 'x' + H + ':fps=' + fps + ',format=yuv420p';
+        await liveRunFfmpeg(['-i', inFile, '-vf', vf, '-frames:v', String(frames), '-an'].concat(vcodec, [cycleFile]));
+      }
+      outFile = path.join(dir, 'live.mp4'); outType = 'video/mp4'; outKind = 'video';
+      await liveRunFfmpeg(['-stream_loop', '-1', '-i', cycleFile, '-t', String(dur), '-c', 'copy', '-movflags', '+faststart', outFile]);
+    } else if (animatedSrc) {
+      // Video / GIF -> dipotong ke "dur" detik; bila loop aktif, klip diulang sampai durasi terpenuhi
+      outFile = path.join(dir, 'live.mp4'); outType = 'video/mp4'; outKind = 'video';
+      const args = [];
+      if (opts.loop) args.push('-stream_loop', '-1');
+      args.push('-i', inFile, '-t', String(dur), '-map', '0:v:0', '-map', '0:a:0?',
+        '-vf', await liveHdFilter(inFile), '-r', '30');
+      args.push.apply(args, vcodec);
+      args.push('-c:a', 'aac', '-b:a', '192k', outFile);
+      await liveRunFfmpeg(args);
+    } else {
+      // Foto -> klip "hidup" (zoom halus yang kembali ke posisi awal, jadi mulus saat diulang)
+      const { w, h } = await liveProbeSize(inFile);
+      const { W, H } = liveFitSize(w, h);
+      const fps = 25, frames = dur * fps;
+      const vf = 'scale=' + (W * 2) + ':' + (H * 2) + ':flags=' + LIVE_SCALE_FLAGS + ',zoompan=z=\'1+0.05*(1-cos(2*PI*on/' + frames + '))\':x=\'iw/2-(iw/zoom/2)\':y=\'ih/2-(ih/zoom/2)\':d=' + frames + ':s=' + W + 'x' + H + ':fps=' + fps + ',format=yuv420p';
+      outFile = path.join(dir, 'live.mp4'); outType = 'video/mp4'; outKind = 'video';
+      await liveRunFfmpeg(['-i', inFile, '-vf', vf, '-frames:v', String(frames), '-an'].concat(vcodec, [outFile]));
+    }
+    const st = await fs.promises.stat(outFile);
+    if (st.size > LIVE_OUTPUT_MAX_BYTES) throw new Error('Hasil konversi terlalu besar, gunakan video yang lebih kecil');
+    return { buffer: await fs.promises.readFile(outFile), contentType: outType, outKind };
+  } finally {
+    liveFfmpegActive--;
+    if (dir) fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
 
 // ====== PROXY HTTP (CONNECT tunnel) UNTUK LAYANAN INSTAGRAM ======
 // Format: host:port:username:password. Bisa diganti lewat environment variable INSTAGRAM_PROXIES
@@ -2979,6 +3169,8 @@ const FEATURE_ROUTES = [
     api: ['/api/verif', '/api/magiclink', '/api/status', '/api/video', '/api/redeem', '/api/redeems/active', '/api/redeems/claimed'] },
   { id: 'hdfoto', name: 'HD Foto', path: '/hd-foto', aliases: ['/hdfoto', '/hd'],
     api: ['/api/hd/check-quota', '/api/hd/upscale'] },
+  { id: 'fotolive', name: 'Foto Live', path: '/foto-live', aliases: ['/fotolive', '/livephoto', '/livepic', '/live'],
+    api: ['/api/live/check-quota', '/api/live/publish'] },
   { id: 'capcutpro', name: 'CapCut Pro', path: '/capcut-pro', aliases: ['/capcut', '/capcutpro'],
     api: ['/api/capcut-pro'] },
   { id: 'instagramLikes', name: 'Suntik Sosmed', path: '/instagram-likes', aliases: ['/ig-likes', '/instagramlikes', '/instagram', '/ig'],
@@ -3125,7 +3317,7 @@ async function analyticsReport(range) {
 let htmlEtag = '';
 function sendHtmlPage(req, res) {
   if (!htmlEtag) htmlEtag = '"' + crypto.createHash('sha1').update(htmlTemplate).digest('hex') + '"';
-  const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'ETag': htmlEtag };
+  const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'ETag': htmlEtag };
   if (String(req.headers['if-none-match'] || '').indexOf(htmlEtag) !== -1) { res.writeHead(304, headers); return res.end(); }
   headers['Content-Length'] = Buffer.byteLength(htmlTemplate);
   res.writeHead(200, headers);
@@ -3140,6 +3332,7 @@ function sendHtmlPage(req, res) {
 const API_KEY_PROTECTED_PATHS = [
   '/api/magiclink', '/api/verif',                                              // Alight Motion
   '/api/hd/check-quota', '/api/hd/upscale',                                    // HD Foto
+  '/api/live/check-quota', '/api/live/publish',                                // Foto Live (foto & video)
   '/api/capcut-pro',                                                           // CapCut Pro
   '/api/instagram', '/api/instagram-likes', '/api/instagram/daily',            // Suntik Sosmed
   '/api/channel-vote',                                                         // Vote Saluran
@@ -3766,7 +3959,7 @@ const htmlTemplate = `<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>AM PREMIUM • BANGGUS</title>
+<title>BANGGUS OFFICIAL</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -3976,6 +4169,12 @@ const htmlTemplate = `<!DOCTYPE html>
   .nav-link.hd-nav.active { background:rgba(34,211,238,0.12); color:#67e8f9; border-color:rgba(34,211,238,0.3); }
   .btn-hd { background:linear-gradient(135deg,#06b6d4,#3b82f6); color:white; }
   .btn-hd:hover:not(:disabled) { filter:brightness(1.1); }
+  .nav-link.live-nav.active { background:rgba(139,92,246,0.13); color:#c4b5fd; border-color:rgba(139,92,246,0.32); }
+  .btn-live { background:linear-gradient(135deg,#8b5cf6,#ec4899); color:#fff; }
+  .btn-live:hover:not(:disabled) { filter:brightness(1.08); }
+  .live-media-frame { border-radius:12px; overflow:hidden; background:#000; border:1px solid rgba(139,92,246,0.30); }
+  .live-media-frame img, .live-media-frame video { display:block; width:100%; max-height:420px; object-fit:contain; background:#000; }
+  .live-meta-chip { display:inline-flex; align-items:center; gap:5px; padding:3px 10px; border-radius:999px; background:rgba(139,92,246,0.12); border:1px solid rgba(139,92,246,0.30); color:#c4b5fd; font-size:10px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
   .hd-compare { position:relative; width:100%; overflow:hidden; border-radius:10px; background:var(--bg-0); border:1px solid var(--line-2); user-select:none; -webkit-user-select:none; touch-action:pan-y; }
   .hd-compare img { display:block; width:100%; height:auto; }
   .hd-before-layer { position:absolute; top:0; left:0; width:100%; height:100%; clip-path:inset(0 50% 0 0); }
@@ -4217,9 +4416,75 @@ const htmlTemplate = `<!DOCTYPE html>
   .cinema-banner-fade { position:absolute; inset:0; background:linear-gradient(180deg,rgba(10,10,15,.15),rgba(10,10,15,.92)); }
   .cinema-cast-item { flex:0 0 72px; text-align:center; }
   .cinema-cast-item img { width:56px; height:56px; border-radius:50%; object-fit:cover; background:var(--bg-2); border:1px solid var(--line-2); }
+
+  /* ===== FOTO LIVE: opsi durasi / loop / TikTok ===== */
+  .live-opts { display:flex; flex-direction:column; gap:12px; padding:12px; border:1px solid rgba(139,92,246,0.28); border-radius:12px; background:var(--bg-0); }
+  .live-opt-row { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .live-opt-title { font-weight:700; font-size:12.5px; }
+  .live-opt-sub { font-size:10.5px; color:var(--text-2); margin-top:2px; line-height:1.45; }
+  .live-chips { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-top:6px; }
+  .live-chip { padding:9px 0; border-radius:9px; border:1px solid var(--line-2); background:var(--bg-2); color:var(--text-1); font-family:inherit; font-size:12px; font-weight:700; cursor:pointer; transition:background .15s, color .15s, border-color .15s; }
+  .live-chip.active { background:linear-gradient(135deg,#8b5cf6,#ec4899); border-color:transparent; color:#fff; }
+  .live-chips.c3 { grid-template-columns:repeat(3,1fr); }
+  .live-switch { position:relative; width:46px; height:26px; border-radius:999px; border:none; background:var(--line-2); cursor:pointer; flex:0 0 auto; transition:background .2s; padding:0; }
+  .live-switch i { position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:transform .2s; }
+  .live-switch.on { background:#8b5cf6; }
+  .live-switch.on i { transform:translateX(20px); }
+  .live-dis { opacity:.38; pointer-events:none; }
+  .live-note { font-size:10.5px; color:var(--warn); background:var(--warn-soft); border-radius:8px; padding:8px 10px; line-height:1.45; }
+  .btn-tiktok { background:#fe2c55 !important; color:#fff !important; }
+  .btn-tiktok:hover:not(:disabled) { filter:brightness(1.08); }
+  /* ===== SPLASH INTRO: BANGGUS OFFICIAL ===== */
+  #bgs-splash { position:fixed; inset:0; z-index:2147483000; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:22px;
+    background:radial-gradient(120% 90% at 50% 35%, #ffffff 0%, #eef0f5 60%, #e3e7f0 100%); color:#2f6cc7; cursor:pointer; overflow:hidden;
+    transition:opacity .7s ease, transform .7s ease, visibility .7s; font-family:'Inter',system-ui,sans-serif; }
+  #bgs-splash.out { opacity:0; transform:scale(1.06); visibility:hidden; pointer-events:none; }
+  #bgs-splash .bgs-logo { width:min(34vw,150px); height:auto; overflow:visible; }
+  #bgs-splash .bgs-logo path { fill:rgba(59,125,230,0); stroke:#3a3a44; stroke-width:6; stroke-linecap:round; stroke-linejoin:round;
+    stroke-dasharray:1; stroke-dashoffset:1; animation:bgsDraw 1.3s .3s cubic-bezier(.65,0,.35,1) forwards, bgsColor .7s 1.6s ease forwards; }
+  #bgs-splash .bgs-logo path.p2 { animation-delay:.7s,1.6s; }
+  #bgs-splash .bgs-name { display:flex; flex-direction:column; align-items:center; gap:6px; text-align:center; }
+  #bgs-splash .bgs-l1 { font-weight:700; font-size:clamp(26px,8vw,40px); letter-spacing:.14em; line-height:1; display:flex; }
+  #bgs-splash .bgs-l2 { font-weight:600; font-size:clamp(11px,3.4vw,15px); letter-spacing:.62em; margin-right:-.62em; display:flex; color:#3b7de6; }
+  #bgs-splash .bgs-name span { display:inline-block; opacity:0; transform:translateY(14px); animation:bgsRise .55s var(--d) cubic-bezier(.2,.8,.2,1) forwards; }
+  #bgs-splash .bgs-bar { width:min(46vw,180px); height:3px; border-radius:3px; background:rgba(59,125,230,.15); overflow:hidden; opacity:0; animation:bgsFade .4s 2.5s forwards; }
+  #bgs-splash .bgs-bar i { display:block; height:100%; width:100%; background:linear-gradient(90deg,#3b7de6,#60a5fa); transform:scaleX(0); transform-origin:left; animation:bgsLoad 1.2s 2.5s ease-out forwards; }
+  #bgs-splash .bgs-skip { position:absolute; bottom:max(24px,env(safe-area-inset-bottom)); font-size:11px; letter-spacing:.08em; color:#8a8fa0; opacity:0; animation:bgsFade .5s 1.5s forwards; }
+  @keyframes bgsDraw { to { stroke-dashoffset:0; } }
+  @keyframes bgsColor { to { stroke:#3b7de6; fill:rgba(59,125,230,.14); } }
+  @keyframes bgsRise { to { opacity:1; transform:none; } }
+  @keyframes bgsFade { to { opacity:1; } }
+  @keyframes bgsLoad { to { transform:scaleX(1); } }
+  @media (prefers-reduced-motion: reduce) { #bgs-splash *, #bgs-splash { animation-duration:.01s !important; animation-delay:0s !important; } }
 </style>
 </head>
 <body>
+<div id="bgs-splash" role="status" aria-label="BANGGUS OFFICIAL">
+  <svg class="bgs-logo" viewBox="0 0 100 100" aria-hidden="true">
+    <path pathLength="1" d="M26 14 V86 H56 C73 86 82 77 82 66 C82 55 74 49 62 48 C71 46 78 40 78 32 C78 21 69 14 55 14 Z"/>
+    <path class="p2" pathLength="1" d="M26 49 H60"/>
+  </svg>
+  <div class="bgs-name">
+    <div class="bgs-l1"><span style="--d:2.00s">B</span><span style="--d:2.07s">A</span><span style="--d:2.14s">N</span><span style="--d:2.21s">G</span><span style="--d:2.28s">G</span><span style="--d:2.35s">U</span><span style="--d:2.42s">S</span></div>
+    <div class="bgs-l2"><span style="--d:2.55s">O</span><span style="--d:2.61s">F</span><span style="--d:2.67s">F</span><span style="--d:2.73s">I</span><span style="--d:2.79s">C</span><span style="--d:2.85s">I</span><span style="--d:2.91s">A</span><span style="--d:2.97s">L</span></div>
+  </div>
+  <div class="bgs-bar"><i></i></div>
+  <div class="bgs-skip">Ketuk untuk lewati</div>
+</div>
+<script>
+(function(){
+  var s=document.getElementById('bgs-splash'); if(!s) return;
+  document.documentElement.style.overflow='hidden';
+  var done=false;
+  function close(){
+    if(done) return; done=true;
+    s.classList.add('out'); document.documentElement.style.overflow='';
+    setTimeout(function(){ if(s.parentNode) s.parentNode.removeChild(s); },800);
+  }
+  s.addEventListener('click',close);
+  setTimeout(close,4200);
+})();
+</script>
 <div id="toast-container"></div>
 <div class="app-shell">
   <div class="topbar">
@@ -4230,8 +4495,8 @@ const htmlTemplate = `<!DOCTYPE html>
         </svg>
       </div>
       <div>
-        <div class="brand-text">AM PREMIUM</div>
-        <div class="brand-sub">by Banggus</div>
+        <div class="brand-text">BANGGUS OFFICIAL</div>
+        <div class="brand-sub">Premium Tools</div>
       </div>
     </div>
     <div style="display:flex; align-items:center; gap:8px;">
@@ -4268,6 +4533,7 @@ const htmlTemplate = `<!DOCTYPE html>
     <button onclick="switchView('restApi')" data-nav="restApi" class="nav-link"><span style="font-size:16px;">⌘</span> REST API <span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">API</span></button>
     <button onclick="switchView('generator')" data-nav="generator" class="nav-link active"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>Alight Motion</button>
     <button onclick="switchView('hdfoto')" data-nav="hdfoto" class="nav-link hd-nav"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>HD Foto<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
+    <button onclick="switchView('fotolive')" data-nav="fotolive" class="nav-link live-nav"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="13" height="14" rx="2"/><path d="M15 10.8l6-3.4v9.2l-6-3.4z"/></svg>Foto Live<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
     <button onclick="switchView('capcutpro')" data-nav="capcutpro" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5l4 14M12 5l4 14"/></svg>CapCut Pro<span id="capcut-nav-badge" class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">PRO</span></button>
     <button onclick="switchView('instagramLikes')" data-nav="instagramLikes" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1"/></svg>Suntik Sosmed<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">3 Layanan</span></button>
     <button onclick="switchView('channelVote')" data-nav="channelVote" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="20" x2="6" y2="12"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="18" y1="20" x2="18" y2="16"/><line x1="2" y1="20" x2="22" y2="20"/></svg>Vote Saluran<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
@@ -4488,6 +4754,119 @@ const htmlTemplate = `<!DOCTYPE html>
           <button onclick="downloadHdResult()" class="btn btn-hd" style="flex:1;">Download HD</button>
           <button onclick="clearHdPhoto()" class="btn btn-ghost">Foto Baru</button>
         </div>
+      </div>
+    </div>
+
+    <div id="section-fotolive" class="hide" style="display:flex; flex-direction:column; gap:10px;">
+      <div class="card" style="padding:11px 13px; display:flex; align-items:center; justify-content:space-between; border-color:rgba(139,92,246,0.32);">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <div style="width:34px; height:34px; border-radius:9px; background:rgba(139,92,246,0.14); display:flex; align-items:center; justify-content:center; color:#c4b5fd;">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="13" height="14" rx="2"/><path d="M15 10.8l6-3.4v9.2l-6-3.4z"/></svg>
+          </div>
+          <div><div style="font-weight:700; font-size:13px;">Foto Live</div><div style="font-size:10.5px; color:#c4b5fd;">Unggah foto atau video, tampil langsung di panel</div></div>
+        </div>
+        <span class="badge badge-ok"><span class="online-dot"></span>Ready</span>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+        <div class="stat" style="border-color:rgba(139,92,246,0.32);"><div><div class="stat-label">Limit Request</div><div id="live-quota-display" class="stat-value">0</div></div></div>
+        <div class="stat" style="border-color:rgba(139,92,246,0.32);"><div><div class="stat-label">Tipe Berkas</div><div class="stat-value" style="font-size:12px; margin-top:5px; color:#c4b5fd;">Foto / Video</div></div></div>
+      </div>
+      <div class="card" style="border-color:rgba(139,92,246,0.32); display:flex; flex-direction:column; gap:12px;">
+        <div class="section-head" style="color:#c4b5fd;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>Upload Foto atau Video</div>
+        <label id="live-dropzone" for="live-file-input" ondragover="event.preventDefault()" ondrop="handleLiveDrop(event)" style="display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; padding:16px 12px; border:2px dashed rgba(139,92,246,0.42); border-radius:12px; background:var(--bg-0); cursor:pointer; text-align:center;">
+          <div id="live-dropzone-empty" style="display:flex; flex-direction:column; align-items:center; gap:6px;">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="1.8"><rect x="2" y="5" width="13" height="14" rx="2"/><path d="M15 10.8l6-3.4v9.2l-6-3.4z"/></svg>
+            <div style="font-weight:700; font-size:12.5px;">Tap untuk unggah foto atau video</div>
+            <div style="font-size:10.5px; color:var(--text-2);">Foto JPG, PNG, WEBP, GIF maks 10MB • Video MP4, WEBM, MOV maks 22MB</div>
+          </div>
+          <div id="live-preview-wrap" class="hide" style="width:100%;">
+            <img id="live-preview-img" alt="Pratinjau foto" class="hide" style="max-width:100%; max-height:280px; border-radius:9px; display:block; margin:0 auto; background:#000;">
+            <video id="live-preview-video" alt="Pratinjau video" class="hide" controls muted playsinline loop style="max-width:100%; max-height:280px; border-radius:9px; display:block; margin:0 auto; background:#000;"></video>
+            <div id="live-file-info" class="mono" style="font-size:10.5px; color:var(--text-1); margin-top:8px; word-break:break-all;"></div>
+            <div style="font-size:10px; color:var(--text-2); margin-top:2px;">Tap berkas untuk mengganti</div>
+          </div>
+        </label>
+        <input type="file" id="live-file-input" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime" onchange="handleLiveFileSelect(event)" style="display:none;">
+        <div id="live-options" class="live-opts">
+          <div class="live-opt-row">
+            <div><div class="live-opt-title">Foto Live</div><div id="live-mode-sub" class="live-opt-sub">Aktif - hasil bergerak seperti video singkat</div></div>
+            <button type="button" id="live-toggle-live" class="live-switch on" role="switch" aria-checked="true" aria-label="Foto Live aktif atau nonaktif" onclick="toggleLiveMode()"><i></i></button>
+          </div>
+          <div id="live-duration-wrap">
+            <div class="live-opt-title">Durasi</div>
+            <div id="live-duration-chips" class="live-chips">
+              <button type="button" class="live-chip active" data-sec="5" onclick="setLiveDuration(5)">5 dtk</button>
+              <button type="button" class="live-chip" data-sec="10" onclick="setLiveDuration(10)">10 dtk</button>
+              <button type="button" class="live-chip" data-sec="15" onclick="setLiveDuration(15)">15 dtk</button>
+              <button type="button" class="live-chip" data-sec="20" onclick="setLiveDuration(20)">20 dtk</button>
+            </div>
+          </div>
+          <div id="live-loop-row" class="live-opt-row">
+            <div><div class="live-opt-title">Ulangi terus (loop)</div><div id="live-loop-sub" class="live-opt-sub">Klip diulang terus sampai durasi terpenuhi</div></div>
+            <button type="button" id="live-toggle-loop" class="live-switch on" role="switch" aria-checked="true" aria-label="Ulangi terus" onclick="toggleLiveLoop()"><i></i></button>
+          </div>
+          <div id="live-pause-block" style="display:flex; flex-direction:column; gap:10px;">
+            <div class="live-opt-row">
+              <div><div class="live-opt-title">Berhenti lalu ulang</div><div id="live-pause-sub" class="live-opt-sub">Bergerak sebentar, berhenti, lalu mengulang lagi seperti Live Photo</div></div>
+              <button type="button" id="live-toggle-pause" class="live-switch" role="switch" aria-checked="false" aria-label="Berhenti lalu ulang" onclick="toggleLivePause()"><i></i></button>
+            </div>
+            <div id="live-pause-opts" class="hide">
+              <div class="live-opt-title">Lama gerak</div>
+              <div id="live-play-chips" class="live-chips c3">
+                <button type="button" class="live-chip" data-sec="2" onclick="setLivePlayLen(2)">2 dtk</button>
+                <button type="button" class="live-chip active" data-sec="3" onclick="setLivePlayLen(3)">3 dtk</button>
+                <button type="button" class="live-chip" data-sec="5" onclick="setLivePlayLen(5)">5 dtk</button>
+              </div>
+              <div class="live-opt-title" style="margin-top:10px;">Lama berhenti</div>
+              <div id="live-stop-chips" class="live-chips c3">
+                <button type="button" class="live-chip" data-sec="1" onclick="setLiveStopLen(1)">1 dtk</button>
+                <button type="button" class="live-chip active" data-sec="2" onclick="setLiveStopLen(2)">2 dtk</button>
+                <button type="button" class="live-chip" data-sec="3" onclick="setLiveStopLen(3)">3 dtk</button>
+              </div>
+            </div>
+          </div>
+          <div id="live-src-info" class="live-opt-sub hide"></div>
+          <div id="live-ffmpeg-note" class="live-note hide">Server belum memiliki ffmpeg, jadi durasi, loop, dan foto diam hanya berlaku di pemutar panel (berkas asli tidak dipotong). Pasang ffmpeg di server agar hasilnya benar-benar dikonversi.</div>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button id="btn-publish-live" onclick="handlePublishLive()" class="btn btn-live" style="flex:1;" disabled><span id="live-btn-text">Publikasikan</span></button>
+          <button onclick="clearLive()" class="btn btn-ghost">Reset</button>
+        </div>
+      </div>
+      <div id="live-api-response" class="hide"></div>
+      <div id="live-loading" class="hide card" style="border-color:rgba(139,92,246,0.32);">
+        <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+          <div style="width:34px; height:34px; border-radius:9px; background:rgba(139,92,246,0.14); display:flex; align-items:center; justify-content:center;">
+            <svg class="animate-spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="2.5"><circle cx="12" cy="12" r="10" stroke-opacity="0.3"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
+          </div>
+          <div><div style="font-weight:700; font-size:12px;">Memproses</div><div id="live-status-text" style="font-size:10.5px; color:var(--text-2);">Menyiapkan</div></div>
+        </div>
+        <div class="prog"><div id="live-progress-fill" class="prog-fill" style="background:linear-gradient(90deg,#8b5cf6,#ec4899);"></div></div>
+        <p id="live-log-text" class="mono" style="font-size:10px; color:var(--text-2); margin-top:8px; text-align:center;">Menyiapkan berkas...</p>
+      </div>
+      <div id="live-result-container" class="hide card" style="border-color:rgba(139,92,246,0.32); display:flex; flex-direction:column; gap:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <div class="section-head" style="margin:0; color:#c4b5fd;">Hasil Foto Live</div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <span id="live-kind-chip" class="live-meta-chip">Foto</span>
+            <span id="live-dur-chip" class="live-meta-chip">5 dtk</span>
+            <span id="live-size-chip" class="live-meta-chip">0 KB</span>
+          </div>
+        </div>
+        <div class="live-media-frame">
+          <img id="live-result-img" alt="Hasil foto live" class="hide">
+          <video id="live-result-video" alt="Hasil video live" class="hide" controls muted loop playsinline></video>
+        </div>
+        <div id="live-file-chip" class="mono" style="font-size:10.5px; color:var(--text-2); word-break:break-all;"></div>
+        <div style="display:flex; gap:8px;">
+          <button onclick="downloadLiveResult()" class="btn btn-live" style="flex:1;">Unduh Media</button>
+          <button onclick="clearLive()" class="btn btn-ghost" style="flex:1;">Media Baru</button>
+        </div>
+        <button id="btn-live-tiktok" onclick="openLiveInTikTok()" class="btn btn-tiktok">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.6 2h-3.2v13.2a2.9 2.9 0 1 1-2-2.76V9.1a6.1 6.1 0 1 0 5.2 6.04V8.6a7.4 7.4 0 0 0 4.3 1.37V6.8a4.3 4.3 0 0 1-4.3-4.3V2z"/></svg>
+          Buka di TikTok
+        </button>
+        <div class="live-opt-sub" style="text-align:center;">Di HP akan muncul menu bagikan, pilih TikTok. Jika tidak tersedia, media disimpan lalu aplikasi TikTok dibuka dan Anda tinggal memilihnya dari galeri.<br><b>Agar tetap HD:</b> sebelum memposting di TikTok, buka <b>Opsi lainnya</b> lalu aktifkan <b>Unggah kualitas tinggi (HD)</b>.</div>
       </div>
     </div>
 
@@ -5103,6 +5482,7 @@ const htmlTemplate = `<!DOCTYPE html>
           <button onclick="setAdminOrderFilter('all')" data-afilter="all" class="admin-order-filter btn btn-xs" style="background:var(--info); color:#07202f;">Semua</button>
           <button onclick="setAdminOrderFilter('am')" data-afilter="am" class="admin-order-filter btn btn-ghost btn-xs">AM</button>
           <button onclick="setAdminOrderFilter('hd')" data-afilter="hd" class="admin-order-filter btn btn-ghost btn-xs">HD Foto</button>
+          <button onclick="setAdminOrderFilter('fotolive')" data-afilter="fotolive" class="admin-order-filter btn btn-ghost btn-xs">Foto Live</button>
           <button onclick="setAdminOrderFilter('whatsapp-react')" data-afilter="whatsapp-react" class="admin-order-filter btn btn-ghost btn-xs">React WA</button>
           <button onclick="setAdminOrderFilter('netflix')" data-afilter="netflix" class="admin-order-filter btn btn-ghost btn-xs">Netflix</button>
           <button onclick="setAdminOrderFilter('ai')" data-afilter="ai" class="admin-order-filter btn btn-ghost btn-xs">AI</button>
@@ -5257,7 +5637,7 @@ const htmlTemplate = `<!DOCTYPE html>
     </div>
   </div>
 
-  <div style="text-align:center; font-size:10px; color:var(--text-2); padding:10px 0; letter-spacing:0.08em; text-transform:uppercase; font-weight:600;">AM PREMIUM  • BANGGUS</div>
+  <div style="text-align:center; font-size:10px; color:var(--text-2); padding:10px 0; letter-spacing:0.08em; text-transform:uppercase; font-weight:600;">BANGGUS OFFICIAL</div>
 </div>
 
 <script>
@@ -5919,7 +6299,7 @@ function switchView(viewName) {
   document.body.classList.toggle('chat-wide', viewName === 'chat');
   document.querySelectorAll('[data-nav]').forEach(el => { el.classList.toggle('active', el.dataset.nav === viewName); });
   { const dr = document.getElementById('nav-drawer'); if (dr && dr.classList.contains('open')) toggleMenu(); }
-  ['terminal-view','section-profile','section-announcement','section-chat','section-admin','section-request','section-vipshop','section-hdfoto','section-orders','section-contact','section-analytics','section-accessControl','section-capcutpro','section-instagramLikes','section-channelVote','section-whatsappReact','section-netflixPremium','section-viuPremium','section-cinema','section-restApi'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hide'); });
+  ['terminal-view','section-profile','section-announcement','section-chat','section-admin','section-request','section-vipshop','section-hdfoto','section-fotolive','section-orders','section-contact','section-analytics','section-accessControl','section-capcutpro','section-instagramLikes','section-channelVote','section-whatsappReact','section-netflixPremium','section-viuPremium','section-cinema','section-restApi'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hide'); });
   stopNetflixStockPolling();
   document.body.classList.toggle('cinema-mode', viewName === 'cinema');
   document.getElementById('cinema-search-btn').classList.toggle('hide', viewName !== 'cinema');
@@ -5927,6 +6307,7 @@ function switchView(viewName) {
   if (viewName === 'generator') document.getElementById('terminal-view').classList.remove('hide');
   else if (viewName === 'orders') { document.getElementById('section-orders').classList.remove('hide'); loadMyOrders(); }
   else if (viewName === 'hdfoto') { document.getElementById('section-hdfoto').classList.remove('hide'); updateHdQuotaDisplay(); }
+  else if (viewName === 'fotolive') { document.getElementById('section-fotolive').classList.remove('hide'); updateLiveQuotaDisplay(); refreshLiveOptions(); loadLiveInfo(); }
   else if (viewName === 'capcutpro') { document.getElementById('section-capcutpro').classList.remove('hide'); loadCapcutAccess(); }
   else if (viewName === 'instagramLikes') { document.getElementById('section-instagramLikes').classList.remove('hide'); loadInstagramLikesAccess(); }
   else if (viewName === 'channelVote') { document.getElementById('section-channelVote').classList.remove('hide'); loadChannelVoteAccess(); }
@@ -7044,9 +7425,9 @@ function renderCinemaPlayer(s) {
 
 // ====== VISIBILITAS FITUR OTOMATIS ======
 // Fitur yang dinonaktifkan admin langsung hilang (menu + halaman) tanpa pesan "fitur dinonaktifkan".
-const VIEW_FEATURE_ID = { restApi:'restApi', generator:'generator', hdfoto:'hdfoto', capcutpro:'capcutPro', instagramLikes:'instagramLikes', channelVote:'channelVote', whatsappReact:'whatsappReact', netflixPremium:'netflixPremium', viuPremium:'viuPremium', cinema:'cinema' };
-const FEATURE_VIEW_ORDER = ['restApi', 'generator', 'hdfoto', 'capcutpro', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
-const FEATURE_SECTION_IDS = { restApi:'section-restApi', generator:'terminal-view', hdfoto:'section-hdfoto', capcutpro:'section-capcutpro', instagramLikes:'section-instagramLikes', channelVote:'section-channelVote', whatsappReact:'section-whatsappReact', netflixPremium:'section-netflixPremium', viuPremium:'section-viuPremium', cinema:'section-cinema' };
+const VIEW_FEATURE_ID = { restApi:'restApi', generator:'generator', hdfoto:'hdfoto', fotolive:'fotolive', capcutpro:'capcutPro', instagramLikes:'instagramLikes', channelVote:'channelVote', whatsappReact:'whatsappReact', netflixPremium:'netflixPremium', viuPremium:'viuPremium', cinema:'cinema' };
+const FEATURE_VIEW_ORDER = ['restApi', 'generator', 'hdfoto', 'fotolive', 'capcutpro', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
+const FEATURE_SECTION_IDS = { restApi:'section-restApi', generator:'terminal-view', hdfoto:'section-hdfoto', fotolive:'section-fotolive', capcutpro:'section-capcutpro', instagramLikes:'section-instagramLikes', channelVote:'section-channelVote', whatsappReact:'section-whatsappReact', netflixPremium:'section-netflixPremium', viuPremium:'section-viuPremium', cinema:'section-cinema' };
 let featureAccessMap = null;
 let featureVisibilityTimer = null;
 
@@ -7101,8 +7482,8 @@ async function loadAdminFeatureAccess() {
     const res = await fetch('/api/admin/feature-access?username=' + encodeURIComponent(loggedInUsername) + '&token=' + encodeURIComponent(localStorage.getItem('authToken') || ''));
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Gagal');
-    const featureOrder = ['generator','hdfoto','capcutPro','instagramLikes','channelVote','whatsappReact','netflixPremium','viuPremium','cinema'];
-    const names = { generator:'Alight Motion Premium', hdfoto:'HD Foto', capcutPro:'CapCut Pro', instagramLikes:'Suntik Sosmed (Likes / Followers / Likes v2)', channelVote:'Vote Saluran', whatsappReact:'React WhatsApp', netflixPremium:'Netflix Premium', viuPremium:'VIU Premium', cinema:'Nonton Film' };
+    const featureOrder = ['generator','hdfoto','fotolive','capcutPro','instagramLikes','channelVote','whatsappReact','netflixPremium','viuPremium','cinema'];
+    const names = { generator:'Alight Motion Premium', hdfoto:'HD Foto', fotolive:'Foto Live', capcutPro:'CapCut Pro', instagramLikes:'Suntik Sosmed (Likes / Followers / Likes v2)', channelVote:'Vote Saluran', whatsappReact:'React WhatsApp', netflixPremium:'Netflix Premium', viuPremium:'VIU Premium', cinema:'Nonton Film' };
     box.innerHTML = featureOrder.map(id => {
       const f = data.features[id] || {enabled:true,vipOnly:false,regularOnly:false};
       const badgeText = !f.enabled ? 'MATI' : (f.regularOnly ? 'AKTIF • USER BIASA' : (f.vipOnly ? 'AKTIF • VIP' : 'AKTIF • SEMUA USER'));
@@ -7630,8 +8011,8 @@ function renderMyOrders() {
   document.getElementById('my-orders-am').innerText = Number(amCount).toLocaleString('id-ID');
   if (filtered.length === 0) { container.innerHTML = '<p style="font-size:11px; color:var(--text-2); text-align:center; padding:12px; font-style:italic;">' + (search ? 'Tidak cocok' : 'Belum ada') + '</p>'; return; }
   container.innerHTML = filtered.map(o => {
-        const typeLabel = o.type === 'am' ? 'Alight Motion' : o.type === 'hd' ? 'HD Foto' : o.type === 'hdvideo' ? 'HD Video' : o.type === 'capcut' ? 'CapCut Pro' : o.type === 'ngl' ? 'NGL Spam' : o.type === 'instagram-likes' ? 'Suntik Sosmed • Instagram Likes' : o.type === 'instagram-followers' ? 'Instagram Followers' : o.type === 'instagram-likes-v2' ? 'Instagram Likes v2' : o.type === 'channel-vote' ? 'Vote Saluran' : o.type === 'whatsapp-react' ? 'React WhatsApp' : o.type === 'apk' ? 'APK Build' : 'Unknown';
-    const typeBadge = o.type === 'am' ? 'badge-accent' : (o.type === 'hd' || o.type === 'hdvideo') ? 'badge-ok' : (o.type === 'instagram-likes' || o.type === 'instagram-followers' || o.type === 'instagram-likes-v2' || o.type === 'channel-vote' || o.type === 'whatsapp-react') ? 'badge-info' : o.type === 'apk' ? 'badge-warn' : 'badge-muted';
+        const typeLabel = o.type === 'am' ? 'Alight Motion' : o.type === 'hd' ? 'HD Foto' : o.type === 'hdvideo' ? 'HD Video' : o.type === 'capcut' ? 'CapCut Pro' : o.type === 'ngl' ? 'NGL Spam' : o.type === 'instagram-likes' ? 'Suntik Sosmed • Instagram Likes' : o.type === 'instagram-followers' ? 'Instagram Followers' : o.type === 'instagram-likes-v2' ? 'Instagram Likes v2' : o.type === 'channel-vote' ? 'Vote Saluran' : o.type === 'whatsapp-react' ? 'React WhatsApp' : o.type === 'fotolive' ? 'Foto Live' : o.type === 'apk' ? 'APK Build' : 'Unknown';
+    const typeBadge = o.type === 'am' ? 'badge-accent' : (o.type === 'hd' || o.type === 'hdvideo') ? 'badge-ok' : (o.type === 'instagram-likes' || o.type === 'instagram-followers' || o.type === 'instagram-likes-v2' || o.type === 'channel-vote' || o.type === 'whatsapp-react' || o.type === 'fotolive') ? 'badge-info' : o.type === 'apk' ? 'badge-warn' : 'badge-muted';
     const timeStr = new Date(o.timestamp).toLocaleString('id-ID', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' });
     return '<div class="hist-item">' +
       '<div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">' +
@@ -7682,7 +8063,7 @@ function setAdminOrderFilter(filter) {
   renderAdminOrders();
 }
 
-const ADMIN_ORDER_LABELS = { 'am': 'Alight Motion', 'hd': 'HD Foto', 'hdvideo': 'HD Video', 'capcut': 'CapCut Pro', 'instagram-likes': 'Suntik Sosmed • Instagram Likes', 'instagram-followers': 'Instagram Followers', 'instagram-likes-v2': 'Instagram Likes v2', 'channel-vote': 'Vote Saluran', 'whatsapp-react': 'React WhatsApp' };
+const ADMIN_ORDER_LABELS = { 'am': 'Alight Motion', 'hd': 'HD Foto', 'hdvideo': 'HD Video', 'fotolive': 'Foto Live', 'capcut': 'CapCut Pro', 'instagram-likes': 'Suntik Sosmed • Instagram Likes', 'instagram-followers': 'Instagram Followers', 'instagram-likes-v2': 'Instagram Likes v2', 'channel-vote': 'Vote Saluran', 'whatsapp-react': 'React WhatsApp' };
 
 // Gabungkan orderan + riwayat request jadi satu daftar. Request sukses yang sudah punya orderan
 // (user sama, jenis sama, selisih waktu < 2 menit) ditampilkan sekali saja lengkap dengan ID order-nya.
@@ -7719,7 +8100,7 @@ function buildAdminActivityList() {
 function renderAdminOrders() {
   const container = document.getElementById('admin-orders-list');
   if (!container) return;
-  const mainGroups = ['am', 'hd', 'whatsapp-react', 'netflix', 'ai'];
+  const mainGroups = ['am', 'hd', 'fotolive', 'whatsapp-react', 'netflix', 'ai'];
   const search = (document.getElementById('admin-order-search')?.value || '').toLowerCase().trim();
   let filtered = buildAdminActivityList();
   if (currentAdminOrderFilter === 'other') filtered = filtered.filter(i => mainGroups.indexOf(i.group) === -1);
@@ -7894,10 +8275,356 @@ async function handleGenerateHd() {
   }
 }
 
+// ====== FOTO LIVE (foto / video, tampil langsung di panel tanpa before/after) ======
+let liveSelectedDataUrl = '';
+let liveSelectedFileName = '';
+let liveSelectedKind = '';
+let liveResultUrl = '';
+let liveResultContentType = '';
+let liveProgressTimer = null;
+let liveOptLive = true;      // Foto Live aktif / nonaktif
+let liveOptLoop = true;      // ulangi terus
+let liveOptDuration = 5;     // 5 / 10 / 15 / 20 detik
+let liveSrcDuration = 0;     // durasi asli video (detik)
+let liveResultBlob = null;
+let liveInfoLoaded = false;
+let liveOptPause = false;   // berhenti lalu ulang
+let liveOptPlay = 3;        // lama gerak (detik)
+let liveOptStop = 2;        // lama berhenti (detik)
+let liveResumeTimer = null;
+const LIVE_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const LIVE_MAX_VIDEO_BYTES = 22 * 1024 * 1024;
+const LIVE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const LIVE_VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime', 'video/ogg'];
+
+function updateLiveQuotaDisplay() {
+  const el = document.getElementById('live-quota-display');
+  if (el) {
+    const remain = Math.max(0, userQuotaData.totalQuota - userQuotaData.usedQuota);
+    el.innerText = remain;
+    el.style.color = remain > 0 ? 'var(--text-0)' : 'var(--err)';
+  }
+}
+
+function applyLiveInfo(info) {
+  const note = document.getElementById('live-ffmpeg-note');
+  if (note) note.classList.toggle('hide', !!(info && info.ffmpeg));
+}
+async function loadLiveInfo() {
+  if (liveInfoLoaded || !loggedInUsername) return;
+  try {
+    const r = await fetch('/api/live/check-quota?username=' + encodeURIComponent(loggedInUsername));
+    const d = await r.json();
+    if (d && d.liveInfo) { liveInfoLoaded = true; applyLiveInfo(d.liveInfo); }
+  } catch (e) {}
+}
+
+function toggleLiveMode() { liveOptLive = !liveOptLive; refreshLiveOptions(); }
+function toggleLiveLoop() { liveOptLoop = !liveOptLoop; refreshLiveOptions(); }
+function setLiveDuration(sec) { liveOptDuration = Number(sec) || 5; refreshLiveOptions(); }
+function toggleLivePause() { liveOptPause = !liveOptPause; refreshLiveOptions(); }
+function setLivePlayLen(sec) { liveOptPlay = Number(sec) || 3; refreshLiveOptions(); }
+function setLiveStopLen(sec) { liveOptStop = Number(sec) || 2; refreshLiveOptions(); }
+function pauseCycleText() {
+  let m = Math.max(1, Math.min(liveOptPlay, liveOptDuration - liveOptStop));
+  if (liveSrcDuration > 0 && liveSrcDuration < m) m = liveSrcDuration;
+  const n = Math.ceil(liveOptDuration / (m + liveOptStop));
+  return 'Gerak ' + (Math.round(m * 10) / 10) + ' dtk, berhenti ' + liveOptStop + ' dtk, diulang ' + n + 'x sampai ' + liveOptDuration + ' dtk.';
+}
+
+function refreshLiveOptions() {
+  const sw = document.getElementById('live-toggle-live');
+  const lp = document.getElementById('live-toggle-loop');
+  if (!sw || !lp) return;
+  sw.classList.toggle('on', liveOptLive); sw.setAttribute('aria-checked', String(liveOptLive));
+  lp.classList.toggle('on', liveOptLoop); lp.setAttribute('aria-checked', String(liveOptLoop));
+  document.getElementById('live-mode-sub').innerText = liveOptLive ? 'Aktif - hasil bergerak seperti video singkat' : 'Nonaktif - hasil berupa foto diam';
+  document.getElementById('live-duration-wrap').classList.toggle('live-dis', !liveOptLive);
+  document.getElementById('live-loop-row').classList.toggle('live-dis', !liveOptLive || liveOptPause);
+  document.getElementById('live-pause-block').classList.toggle('live-dis', !liveOptLive);
+  const ps = document.getElementById('live-toggle-pause');
+  ps.classList.toggle('on', liveOptPause); ps.setAttribute('aria-checked', String(liveOptPause));
+  document.getElementById('live-pause-opts').classList.toggle('hide', !liveOptPause);
+  document.querySelectorAll('#live-play-chips .live-chip').forEach(function(c) { c.classList.toggle('active', Number(c.getAttribute('data-sec')) === liveOptPlay); });
+  document.querySelectorAll('#live-stop-chips .live-chip').forEach(function(c) { c.classList.toggle('active', Number(c.getAttribute('data-sec')) === liveOptStop); });
+  document.querySelectorAll('#live-duration-chips .live-chip').forEach(function(c) {
+    c.classList.toggle('active', Number(c.getAttribute('data-sec')) === liveOptDuration);
+  });
+  document.getElementById('live-loop-sub').innerText = liveOptLoop
+    ? 'Klip diulang terus sampai durasi terpenuhi'
+    : 'Klip diputar sekali (maksimal ' + liveOptDuration + ' dtk)';
+  const info = document.getElementById('live-src-info');
+  let msg = '';
+  if (liveSelectedKind === 'video') {
+    if (!liveOptLive) msg = 'Satu frame dari video akan diambil sebagai foto diam.';
+    else if (liveOptPause) msg = pauseCycleText();
+    else if (liveSrcDuration > 0) {
+      const src = liveSrcDuration.toFixed(1);
+      if (liveSrcDuration > liveOptDuration) msg = 'Durasi asli ' + src + ' dtk, akan dipotong menjadi ' + liveOptDuration + ' dtk.';
+      else if (liveOptLoop) msg = 'Durasi asli ' + src + ' dtk, akan diulang sekitar ' + Math.ceil(liveOptDuration / liveSrcDuration) + 'x sampai ' + liveOptDuration + ' dtk.';
+      else msg = 'Durasi asli ' + src + ' dtk, hasil tetap ' + src + ' dtk (loop mati).';
+    }
+  } else if (liveSelectedKind === 'image') {
+    msg = !liveOptLive ? 'Foto tetap diam.' : (liveOptPause ? pauseCycleText() : 'Foto akan dibuat bergerak (zoom halus) selama ' + liveOptDuration + ' dtk.');
+  }
+  info.innerText = msg;
+  info.classList.toggle('hide', !msg);
+}
+
+function applyLiveResultPlayback(data) {
+  const rvid = document.getElementById('live-result-video');
+  const limit = Number(data && data.duration) || 0;
+  const pauseMode = !!(data && data.pause);
+  const looping = pauseMode || !!(data && data.loop);
+  // Berkas hasil konversi sudah memuat jeda; bila belum (server tanpa ffmpeg), jeda dibuat oleh pemutar ini.
+  const emulate = pauseMode && !(data && data.converted);
+  const playLen = Number(data && data.playLen) || 3;
+  const stopLen = Number(data && data.pauseLen) || 2;
+  if (liveResumeTimer) { clearTimeout(liveResumeTimer); liveResumeTimer = null; }
+  rvid.loop = emulate ? false : looping; rvid.muted = true; rvid.setAttribute('playsinline', '');
+  const holdThenReplay = function() {
+    if (liveResumeTimer) return;
+    rvid.pause();
+    liveResumeTimer = setTimeout(function() {
+      liveResumeTimer = null; rvid.currentTime = 0; rvid.play().catch(function() {});
+    }, stopLen * 1000);
+  };
+  rvid.onended = emulate ? holdThenReplay : null;
+  rvid.ontimeupdate = function() {
+    if (emulate) { if (rvid.currentTime >= playLen - 0.05) holdThenReplay(); return; }
+    if (limit && rvid.currentTime >= limit - 0.05) {
+      if (looping) { rvid.currentTime = 0; rvid.play().catch(function() {}); } else { rvid.pause(); }
+    }
+  };
+  rvid.play().catch(function() {});
+}
+
+async function prefetchLiveBlob() {
+  const url = liveResultUrl;
+  try {
+    const r = await fetch(url);
+    const b = await r.blob();
+    if (url === liveResultUrl) liveResultBlob = b;
+  } catch (e) { liveResultBlob = null; }
+}
+
+function liveFileExtFromType(type) {
+  type = String(type || '');
+  return type.indexOf('mp4') > -1 ? 'mp4' : type.indexOf('webm') > -1 ? 'webm' : type.indexOf('quicktime') > -1 ? 'mov' : type.indexOf('gif') > -1 ? 'gif' : type.indexOf('png') > -1 ? 'png' : type.indexOf('webp') > -1 ? 'webp' : 'jpg';
+}
+
+// Buka TikTok: 1) menu bagikan HP (pilih TikTok), 2) simpan berkas lalu buka aplikasi TikTok.
+// Catatan: browser tidak bisa memasukkan berkas langsung ke dalam TikTok, jadi pengguna memilihnya dari menu bagikan / galeri.
+async function openLiveInTikTok() {
+  if (!liveResultUrl) { showToast('Belum ada media hasil.', 'error'); return; }
+  const btn = document.getElementById('btn-live-tiktok');
+  if (btn) btn.disabled = true;
+  try {
+    const blob = liveResultBlob || await (await fetch(liveResultUrl)).blob();
+    const type = liveResultContentType || blob.type || '';
+    const file = new File([blob], 'foto-live-' + Date.now() + '.' + liveFileExtFromType(type), { type: type || blob.type });
+    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: 'Foto Live BANGGUS OFFICIAL' });
+        showToast('Pilih TikTok, lalu aktifkan Unggah HD sebelum posting.', 'success', 5000);
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+      }
+    }
+    await downloadLiveResult();
+    showToast('Media tersimpan. Pilih dari galeri TikTok dan aktifkan Unggah HD.', 'success', 5000);
+    setTimeout(openTikTokApp, 900);
+  } catch (e) {
+    showToast('Gagal menyiapkan media untuk TikTok.', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function openTikTokApp() {
+  const ua = navigator.userAgent || '';
+  const web = 'https://www.tiktok.com/';
+  const isAndroid = /Android/i.test(ua);
+  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+  if (!isAndroid && !isIOS) { window.open('https://www.tiktok.com/upload', '_blank', 'noopener'); return; }
+  let left = false;
+  const onHide = function() { if (document.hidden) left = true; };
+  document.addEventListener('visibilitychange', onHide);
+  setTimeout(function() {
+    document.removeEventListener('visibilitychange', onHide);
+    if (!left) window.location.href = web;
+  }, 1800);
+  if (isAndroid) window.location.href = 'intent://#Intent;scheme=snssdk1233;package=com.zhiliaoapp.musically;S.browser_fallback_url=' + encodeURIComponent(web) + ';end';
+  else window.location.href = 'snssdk1233://';
+}
+
+function liveFormatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  return Math.max(1, Math.round(n / 1024)) + ' KB';
+}
+
+function processLiveFile(file) {
+  if (!file) return;
+  const isImage = LIVE_IMAGE_TYPES.indexOf(file.type) > -1;
+  const isVideo = LIVE_VIDEO_TYPES.indexOf(file.type) > -1;
+  if (!isImage && !isVideo) { showToast('Format tidak didukung. Gunakan foto PNG, JPG, WEBP, GIF atau video MP4, WEBM, MOV.', 'error'); return; }
+  if (isImage && file.size > LIVE_MAX_IMAGE_BYTES) { showToast('Ukuran foto maksimal 10MB.', 'error'); return; }
+  if (isVideo && file.size > LIVE_MAX_VIDEO_BYTES) { showToast('Ukuran video maksimal 22MB.', 'error'); return; }
+  const reader = new FileReader();
+  reader.onload = function() {
+    liveSelectedDataUrl = String(reader.result || '');
+    liveSelectedFileName = file.name || (isVideo ? 'video.mp4' : 'foto.png');
+    liveSelectedKind = isVideo ? 'video' : 'image';
+    liveResultUrl = '';
+    const img = document.getElementById('live-preview-img');
+    const vid = document.getElementById('live-preview-video');
+    if (isVideo) {
+      img.classList.add('hide'); img.removeAttribute('src');
+      vid.classList.remove('hide'); vid.src = liveSelectedDataUrl; liveSrcDuration = 0;
+      vid.onloadedmetadata = function() { liveSrcDuration = Number(vid.duration) || 0; refreshLiveOptions(); };
+      vid.load();
+    } else {
+      vid.classList.add('hide'); vid.removeAttribute('src');
+      img.classList.remove('hide'); img.src = liveSelectedDataUrl; liveSrcDuration = 0;
+    }
+    document.getElementById('live-preview-wrap').classList.remove('hide');
+    document.getElementById('live-dropzone-empty').classList.add('hide');
+    document.getElementById('live-file-info').innerText = liveSelectedFileName + ' • ' + (isVideo ? 'Video' : 'Foto') + ' • ' + liveFormatBytes(file.size);
+    document.getElementById('live-result-container').classList.add('hide');
+    document.getElementById('btn-publish-live').disabled = false;
+    refreshLiveOptions();
+  };
+  reader.onerror = function() { showToast('Gagal membaca berkas.', 'error'); };
+  reader.readAsDataURL(file);
+}
+
+function handleLiveFileSelect(e) {
+  const file = e.target.files && e.target.files[0];
+  processLiveFile(file);
+  e.target.value = '';
+}
+
+function handleLiveDrop(e) {
+  e.preventDefault();
+  const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  processLiveFile(file);
+}
+
+function clearLive() {
+  liveSelectedDataUrl = ''; liveSelectedFileName = ''; liveSelectedKind = ''; liveResultUrl = ''; liveResultBlob = null; liveSrcDuration = 0;
+  const clearMedia = (id) => { const el = document.getElementById(id); if (el) { el.classList.add('hide'); el.removeAttribute('src'); } };
+  clearMedia('live-preview-img'); clearMedia('live-preview-video');
+  clearMedia('live-result-img'); clearMedia('live-result-video');
+  document.getElementById('live-preview-wrap').classList.add('hide');
+  document.getElementById('live-dropzone-empty').classList.remove('hide');
+  document.getElementById('live-file-info').innerText = '';
+  document.getElementById('live-result-container').classList.add('hide');
+  document.getElementById('live-loading').classList.add('hide');
+  document.getElementById('btn-publish-live').disabled = true;
+  refreshLiveOptions();
+}
+
+async function downloadLiveResult() {
+  if (!liveResultUrl) { showToast('Belum ada media hasil.', 'error'); return; }
+  try {
+    const blob = liveResultBlob || await (await fetch(liveResultUrl)).blob();
+    const type = liveResultContentType || blob.type || '';
+    const ext = type.indexOf('mp4') > -1 ? 'mp4' : type.indexOf('webm') > -1 ? 'webm' : type.indexOf('quicktime') > -1 ? 'mov' : type.indexOf('gif') > -1 ? 'gif' : type.indexOf('png') > -1 ? 'png' : type.indexOf('webp') > -1 ? 'webp' : 'jpg';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'foto-live-' + Date.now() + '.' + ext;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function() { URL.revokeObjectURL(a.href); }, 4000);
+  } catch (e) { showToast('Gagal mengunduh media.', 'error'); }
+}
+
+async function handlePublishLive() {
+  if (!loggedInUsername) return showToast('Harus login terlebih dahulu.', 'error');
+  if (!guardServerOnline('Foto Live')) return;
+  if (!liveSelectedDataUrl) return showToast('Unggah foto atau video terlebih dahulu.', 'error');
+  const btn = document.getElementById('btn-publish-live');
+  const btnText = document.getElementById('live-btn-text');
+  const loadingEl = document.getElementById('live-loading');
+  const statusText = document.getElementById('live-status-text');
+  const logText = document.getElementById('live-log-text');
+  const progressFill = document.getElementById('live-progress-fill');
+  btn.disabled = true; btnText.innerText = 'Memproses...';
+  loadingEl.classList.remove('hide'); progressFill.style.width = '8%';
+  statusText.innerText = 'Menyiapkan'; logText.innerText = 'Menyiapkan berkas...';
+  document.getElementById('live-result-container').classList.add('hide');
+  document.getElementById('live-api-response').classList.add('hide');
+  let pct = 12;
+  if (liveProgressTimer) clearInterval(liveProgressTimer);
+  liveProgressTimer = setInterval(function() { pct = Math.min(88, pct + 3); progressFill.style.width = pct + '%'; }, 1200);
+  try {
+    const quotaRes = await fetch('/api/live/check-quota?username=' + encodeURIComponent(loggedInUsername));
+    const quotaData = await quotaRes.json();
+    if (!quotaData.success) throw new Error(quotaData.message || 'Gagal cek limit.');
+    if (!quotaData.allowed) throw new Error(quotaData.message || 'Limit request habis.');
+    if (quotaData.liveInfo) applyLiveInfo(quotaData.liveInfo);
+    statusText.innerText = liveSelectedKind === 'video' ? 'Menyiapkan video...' : (liveOptLive ? 'Membuat foto live...' : 'Meningkatkan kualitas foto...');
+    logText.innerText = liveSelectedKind === 'video' ? 'Memproses video...' : 'Memproses foto...';
+    const genRes = await fetch('/api/live/publish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: loggedInUsername, kind: liveSelectedKind, media: liveSelectedDataUrl, fileName: liveSelectedFileName, duration: liveOptDuration, live: liveOptLive, loop: liveOptLoop, pause: liveOptPause, playLen: liveOptPlay, pauseLen: liveOptStop })
+    });
+    const data = await genRes.json();
+    showApiResp(document.getElementById('live-api-response'), data, 'Foto Live', 'fotolive');
+    if (data.success && data.mediaUrl) {
+      progressFill.style.width = '100%'; statusText.innerText = 'Berhasil'; logText.innerText = 'Media tampil di panel';
+      liveResultUrl = data.mediaUrl;
+      liveResultContentType = data.contentType || '';
+      const rimg = document.getElementById('live-result-img');
+      const rvid = document.getElementById('live-result-video');
+      if (data.kind === 'video') {
+        rimg.classList.add('hide'); rimg.removeAttribute('src');
+        rvid.classList.remove('hide'); rvid.src = data.mediaUrl; rvid.load();
+        applyLiveResultPlayback(data);
+      } else {
+        rvid.classList.add('hide'); rvid.removeAttribute('src');
+        rimg.classList.remove('hide'); rimg.src = data.mediaUrl;
+      }
+      document.getElementById('live-kind-chip').innerText = data.kind === 'video' ? 'Video' : (data.upscaled ? 'Foto HD' : 'Foto');
+      document.getElementById('live-dur-chip').innerText = data.kind === 'video' ? ((data.duration || liveOptDuration) + ' dtk' + (data.pause ? ' • berhenti-ulang' : (data.loop ? ' • loop' : ''))) : 'Foto diam';
+      liveResultBlob = null; prefetchLiveBlob();
+      if (data.warning) showToast(data.warning, 'warning', 6000);
+      document.getElementById('live-size-chip').innerText = liveFormatBytes((data.sizeKB || 0) * 1024);
+      document.getElementById('live-file-chip').innerText = data.fileName || liveSelectedFileName;
+      document.getElementById('live-result-container').classList.remove('hide');
+      if (data.quotaInfo) {
+        userQuotaData.usedQuota = (data.quotaInfo.usedQuota || 0) * 10;
+        updateQuotaDisplay(data.quotaInfo);
+        updateLiveQuotaDisplay();
+      }
+      if (data.orderId) showToast('Order ID: ' + data.orderId, 'order', 5000);
+      else showToast('Foto Live berhasil ditampilkan.', 'success');
+      setTimeout(function() { loadingEl.classList.add('hide'); }, 1400);
+    } else {
+      if (data.refilled) showToast(data.message || 'Gagal. Limit Request dikembalikan.', 'error', 4000);
+      else showToast(data.message || 'Gagal memproses.', 'error');
+      if (data.quotaInfo) { updateQuotaDisplay(data.quotaInfo); updateLiveQuotaDisplay(); }
+      else loadVerifiedEmails(true);
+      throw new Error(data.message || 'Gagal');
+    }
+  } catch (err) {
+    statusText.innerText = 'Gagal'; logText.innerText = err.message;
+    const box = document.getElementById('live-api-response');
+    if (box && box.classList.contains('hide')) showApiResp(box, apiFailObj(err.message), 'Foto Live', 'fotolive');
+    if (String(err.message || '').indexOf('dikembalikan') === -1) showToast(err.message, 'error');
+    setTimeout(function() { loadingEl.classList.add('hide'); }, 2800);
+  } finally {
+    if (liveProgressTimer) { clearInterval(liveProgressTimer); liveProgressTimer = null; }
+    btn.disabled = !liveSelectedDataUrl; btnText.innerText = 'Publikasikan';
+  }
+}
+
 // ====== ANALITIK ADMIN (data dari database) ======
 var analyticsTimer = null;
 var analyticsSeq = 0;
-var AN_TYPE_NAMES = { am:'Alight Motion', hd:'HD Foto', hdvideo:'HD Video', capcut:'CapCut Pro', ngl:'NGL Spam', lainnya:'Lainnya' };
+var AN_TYPE_NAMES = { am:'Alight Motion', hd:'HD Foto', hdvideo:'HD Video', fotolive:'Foto Live', capcut:'CapCut Pro', ngl:'NGL Spam', lainnya:'Lainnya' };
 
 function startAdminAnalytics() {
   loadAdminAnalytics();
@@ -10298,6 +11025,8 @@ const API_FEATURE_MAP = {
   '/api/verif':                   { feature: 'Alight Motion',    type: 'am' },
   '/api/hd/upscale':              { feature: 'HD Foto',          type: 'hd' },
   '/api/hd/check-quota':          { feature: 'HD Foto',          type: 'hd' },
+  '/api/live/publish':            { feature: 'Foto Live',        type: 'fotolive' },
+  '/api/live/check-quota':        { feature: 'Foto Live',        type: 'fotolive' },
   '/api/capcut-pro':              { feature: 'CapCut Pro',       type: 'capcut' },
   '/api/instagram':               { feature: 'Suntik Sosmed',    type: 'instagram' },
   '/api/instagram-likes':         { feature: 'Suntik Sosmed',    type: 'instagram' },
@@ -10943,6 +11672,24 @@ const server = http.createServer(async (req, res) => {
       const item = /^[a-f0-9]{32}$/.test(tok) ? hdTempImages.get(tok) : null;
       if (!item || item.exp < Date.now()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
       res.writeHead(200, { 'Content-Type': item.contentType, 'Content-Length': item.buffer.length, 'Cache-Control': 'no-store' });
+      res.end(item.buffer);
+
+    } else if (parsedUrl.pathname.indexOf('/live-tmp/') === 0 && req.method === 'GET') {
+      const tok = parsedUrl.pathname.slice('/live-tmp/'.length);
+      const item = /^[a-f0-9]{32}$/.test(tok) ? liveTempMedia.get(tok) : null;
+      if (!item || item.exp < Date.now()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
+      const total = item.buffer.length;
+      const rm = String(req.headers.range || '').match(/bytes=(\d*)-(\d*)/);
+      if (rm) {
+        let start = rm[1] === '' ? 0 : parseInt(rm[1], 10);
+        let end = rm[2] === '' ? total - 1 : parseInt(rm[2], 10);
+        if (isNaN(start)) start = 0;
+        if (isNaN(end) || end >= total) end = total - 1;
+        if (start > end || start >= total) { res.writeHead(416, { 'Content-Range': 'bytes */' + total }); return res.end(); }
+        res.writeHead(206, { 'Content-Type': item.contentType, 'Content-Range': 'bytes ' + start + '-' + end + '/' + total, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Cache-Control': 'no-store' });
+        return res.end(item.buffer.slice(start, end + 1));
+      }
+      res.writeHead(200, { 'Content-Type': item.contentType, 'Content-Length': total, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' });
       res.end(item.buffer);
 
     } else if (parsedUrl.pathname === '/sw.js' && req.method === 'GET') {
@@ -12098,6 +12845,113 @@ const server = http.createServer(async (req, res) => {
       jsonResponse(res, 200, { success: true, message: 'Foto berhasil di-HD-kan.', orderId, result: { orderId, contentType: upResult.contentType, sizeBeforeKB: Math.round(imgBuffer.length / 1024), sizeAfterKB: Math.round(upResult.buffer.length / 1024) }, before: image, after: afterDataUrl, contentType: upResult.contentType, quotaInfo: { usedQuota: userObj.isAdmin || isVipActive ? usedQuota : usedQuota + 1, bonusQuota: userObj.bonusQuota || 0, totalQuota, isAdmin: userObj.isAdmin, isVip: isVipActive } });
 
 
+    } else if (parsedUrl.pathname === '/api/live/check-quota' && req.method === 'GET') {
+      const username = String(parsedUrl.searchParams.get('username') || req.apiKeyOwner || '').toLowerCase();
+      if (!username) return jsonResponse(res, 400, { success: false, message: 'Username diperlukan' });
+      await checkAndExpireBonusQuota(username);
+      const userObj = await getUserFromDb(username);
+      if (!userObj) return jsonResponse(res, 404, { success: false, message: 'User tidak ditemukan' });
+      try { await checkFeatureAccessForUser(username, 'fotolive'); } catch (e) { return jsonResponse(res, 200, { success: true, allowed: false, message: e.message }); }
+      const usedQuota = userObj.activatedEmails ? userObj.activatedEmails.length : 0;
+      const totalQuota = (userObj.baseQuota || BASE_QUOTA) + (userObj.bonusQuota || 0);
+      if (userObj.isAdmin || isVipActiveUser(userObj)) return jsonResponse(res, 200, { success: true, allowed: true, message: 'Limit request tersedia', quotaInfo: { usedQuota, bonusQuota: userObj.bonusQuota || 0, totalQuota }, liveInfo: { ffmpeg: liveFfmpegOk, durations: LIVE_DURATIONS } });
+      if (usedQuota >= totalQuota) return jsonResponse(res, 200, { success: true, allowed: false, message: 'Limit request habis!', quotaInfo: { usedQuota, bonusQuota: userObj.bonusQuota || 0, totalQuota }, liveInfo: { ffmpeg: liveFfmpegOk, durations: LIVE_DURATIONS } });
+      jsonResponse(res, 200, { success: true, allowed: true, message: 'Limit request tersedia', quotaInfo: { usedQuota, bonusQuota: userObj.bonusQuota || 0, totalQuota }, liveInfo: { ffmpeg: liveFfmpegOk, durations: LIVE_DURATIONS } });
+
+    } else if (parsedUrl.pathname === '/api/live/publish' && req.method === 'POST') {
+      let rawBody;
+      try { rawBody = await readBody(req); } catch (e) { return jsonResponse(res, 413, { success: false, message: 'Data terlalu besar. Kurangi ukuran file.' }); }
+      let payload;
+      try { payload = JSON.parse(rawBody || '{}'); } catch (e) { return jsonResponse(res, 400, { success: false, message: 'Format request tidak valid.' }); }
+      const requester = String(payload.username || req.apiKeyOwner || '').toLowerCase();
+      if (!requester) return jsonResponse(res, 403, { success: false, message: 'User tidak valid!' });
+      const requesterObj = await getUserFromDb(requester);
+      if (!requesterObj) return jsonResponse(res, 403, { success: false, message: 'User tidak valid!' });
+      if (currentServerStatus !== 'online' && !requesterObj.isAdmin) return jsonResponse(res, 503, { success: false, message: 'Server offline!' });
+
+      const kind = payload.kind === 'video' ? 'video' : 'image';
+      const parsed = parseDataUrl(payload.media);
+      if (!parsed) return jsonResponse(res, 400, { success: false, message: 'File media tidak valid. Kirim foto atau video yang valid.' });
+      const { contentType, buffer } = parsed;
+      const fileName = String(payload.fileName || (kind === 'video' ? 'video.mp4' : 'foto.png')).slice(0, 120);
+      const liveOn = !(payload.live === false || String(payload.live) === 'false');
+      const loopOn = !(payload.loop === false || String(payload.loop) === 'false');
+      const duration = normalizeLiveDuration(payload.duration);
+      const pauseOn = liveOn && (payload.pause === true || String(payload.pause) === 'true');
+      const playLen = normalizeLivePlayLen(payload.playLen);
+      const pauseLen = normalizeLivePauseLen(payload.pauseLen);
+
+      if (kind === 'image') {
+        if (LIVE_IMAGE_MIMES.indexOf(contentType) === -1) return jsonResponse(res, 400, { success: false, message: 'Format foto tidak didukung. Gunakan PNG, JPG, WEBP, atau GIF.' });
+        if (buffer.length > LIVE_IMAGE_MAX_BYTES) return jsonResponse(res, 400, { success: false, message: 'Ukuran foto terlalu besar (maks 10MB).' });
+      } else {
+        const sniffedVideo = sniffVideoType(buffer);
+        if (LIVE_VIDEO_MIMES.indexOf(contentType) === -1 && !sniffedVideo) return jsonResponse(res, 400, { success: false, message: 'Format video tidak didukung. Gunakan MP4, WEBM, atau MOV.' });
+        if (buffer.length > LIVE_VIDEO_MAX_BYTES) return jsonResponse(res, 400, { success: false, message: 'Ukuran video terlalu besar (maks 22MB).' });
+      }
+
+      // Limit request sama dengan fitur lain: 1 proses = 1 poin (10 request); gagal = dikembalikan otomatis.
+      let quota;
+      try { quota = await consumeFeatureQuota(requester, 'fotolive'); }
+      catch (e) { return jsonResponse(res, e.statusCode || 500, { success: false, message: e.message }); }
+
+      let resultBuffer = buffer;
+      let resultContentType = contentType;
+      let upscaled = false;
+      let outKind = kind, converted = false, warning = '';
+      try {
+        // Foto di-HD-kan seperti fitur HD Foto; GIF dan video ditampilkan langsung tanpa perbandingan sebelum/sesudah.
+        if (kind === 'image' && contentType !== 'image/gif') {
+          const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg';
+          const up = await upscaleImage(buffer, { contentType, filename: 'live.' + ext, resolusi: UPSCALE_RESOLUSI });
+          resultBuffer = up.buffer;
+          resultContentType = up.contentType;
+          upscaled = true;
+        }
+        // Durasi / loop / foto diam: video & GIF selalu diproses; foto diproses bila mode Foto Live aktif.
+        const animatedSrc = kind === 'video' || contentType === 'image/gif';
+        if (animatedSrc || liveOn) {
+          if (liveFfmpegOk) {
+            const conv = await liveConvertMedia(resultBuffer, { kind, contentType: resultContentType, duration, live: liveOn, loop: loopOn, pause: pauseOn, playLen, pauseLen });
+            resultBuffer = conv.buffer; resultContentType = conv.contentType; outKind = conv.outKind; converted = true;
+          } else {
+            warning = 'ffmpeg belum terpasang di server: durasi, loop & foto diam hanya berlaku di pemutar panel.';
+          }
+        }
+        const token = liveTempStore(resultBuffer, resultContentType);
+        const mediaUrl = '/live-tmp/' + token;
+
+        const orderId = generateOrderId('LV');
+        const detailKind = 'Foto Live • ' + (outKind === 'video' ? 'Video' : 'Foto' + (upscaled ? ' HD' : '')) + (liveOn ? (' • ' + duration + ' dtk' + (pauseOn ? (' • gerak ' + playLen + 's/berhenti ' + pauseLen + 's') : (loopOn ? ' • loop' : ''))) : ' • diam');
+        await saveOrderToDb(orderId, {
+          orderId, username: requester, type: 'fotolive',
+          detail: detailKind + ' • ' + Math.round(buffer.length / 1024) + 'KB' + (upscaled ? (' → ' + Math.round(resultBuffer.length / 1024) + 'KB') : '') + (fileName ? (' • ' + fileName) : ''),
+          result: 'Foto Live berhasil ditampilkan di panel', timestamp: Date.now(), quotaEntry: quota.quotaEntry
+        });
+
+        const afterUser = await getUserFromDb(requester);
+        const used = afterUser && afterUser.activatedEmails ? afterUser.activatedEmails.length : quota.usedQuota;
+        const total = afterUser ? Number(afterUser.baseQuota || BASE_QUOTA) + Number(afterUser.bonusQuota || 0) : quota.totalQuota;
+        jsonResponse(res, 200, {
+          success: true, message: 'Foto Live berhasil ditampilkan.', orderId,
+          kind: outKind, mediaUrl, contentType: resultContentType, fileName, duration, live: liveOn, loop: pauseOn ? true : loopOn, pause: pauseOn, playLen, pauseLen, converted, warning,
+          sizeKB: Math.round(resultBuffer.length / 1024), originalSizeKB: Math.round(buffer.length / 1024), upscaled,
+          result: { orderId, kind: outKind, fileName, duration, live: liveOn, loop: loopOn, sizeKB: Math.round(resultBuffer.length / 1024) },
+          quotaInfo: { usedQuota: used, bonusQuota: (afterUser && afterUser.bonusQuota) || 0, totalQuota: total, remainingRequests: Math.max(0, (total - used) * 10), isAdmin: !!(afterUser && afterUser.isAdmin), isVip: !!(afterUser && isVipActiveUser(afterUser)) }
+        });
+      } catch (procErr) {
+        let refilled = false;
+        try { refilled = await refillQuotaIfNeeded(requester, quota.quotaEntry); } catch (e) {}
+        const refreshed = await getUserFromDb(requester);
+        const usedR = refreshed && refreshed.activatedEmails ? refreshed.activatedEmails.length : 0;
+        const totalR = refreshed ? Number(refreshed.baseQuota || BASE_QUOTA) + Number(refreshed.bonusQuota || 0) : quota.totalQuota;
+        jsonResponse(res, 500, {
+          success: false, refilled,
+          message: 'Foto Live gagal diproses: ' + publicErr(procErr, 'Coba lagi nanti') + (refilled ? '. Limit Request dikembalikan.' : ''),
+          quotaInfo: { usedQuota: usedR, bonusQuota: (refreshed && refreshed.bonusQuota) || 0, totalQuota: totalR }
+        });
+      }
+
     } else if ((parsedUrl.pathname === '/api/transaction/create' || parsedUrl.pathname === '/api/transaction/upload-proof') && req.method === 'POST') {
       jsonResponse(res, 410, { success: false, message: 'Pembayaran manual sudah dihapus. Gunakan pembayaran QR.' });
 
@@ -13001,13 +13855,14 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log('\n╔══════════════════════════════════════════════════════════════╗');
-  console.log('║  AM Premium Banggus v7.3                                     ║');
+  console.log('║  BANGGUS OFFICIAL v7.3                                       ║');
   console.log('║  http://localhost:' + PORT + '                                       ║');
   console.log('║  Pembayaran: QR Gateway (otomatis)                           ║');
   console.log('║  ──────────────────────────────────────────────────────────  ║');
   console.log('║  FITUR AKTIF:                                                ║');
   console.log('║  Alight Motion Premium                                       ║');
   console.log('║  HD Foto Generator (Sebelum/Sesudah)                         ║');
+  console.log('║  Foto Live (foto & video, tampil langsung di panel web)      ║');
   console.log('║  CapCut Pro + kontrol akses VIP                              ║');
   console.log('║  Vote Saluran (maks 10 vote/proses; limit tetap terpakai)    ║');
   console.log('║  VIU Premium Generator (Gmail + password, maks 5/batch)     ║');
