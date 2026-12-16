@@ -1196,6 +1196,20 @@ async function executeReactionOnce(proxy, postUrl, emoji) {
     }
 
     const quota = formatQuota(quotaParsed.data);
+    if (!quota) {
+      return {
+        transportOk: false,
+        quotaExhausted: false,
+        restricted: false,
+        status: quotaRes.status,
+        fp,
+        quota: null,
+        channel: null,
+        pow: null,
+        upstream: null,
+        error: 'Payload /api/quota tidak berisi data kuota',
+      };
+    }
     if (typeof quota.remaining === 'number' && quota.remaining <= 0) {
       return {
         transportOk: true,
@@ -16440,8 +16454,13 @@ const server = http.createServer(async (req, res) => {
 
     } else if (parsedUrl.pathname === '/api/admin/create-announcement' && req.method === 'POST') {
       const body = await readBody(req);
-      const { username, title, content } = JSON.parse(body);
-      const userObj = await getUserFromDb(username.toLowerCase());
+      let p = {};
+      try { p = JSON.parse(body || '{}'); } catch (e) { return jsonResponse(res, 400, { success: false, message: 'Format request tidak valid.' }); }
+      const username = String(p.username || '').toLowerCase();
+      const title = p.title == null ? '' : String(p.title);
+      const content = p.content == null ? '' : String(p.content);
+      if (!title.trim()) return jsonResponse(res, 400, { success: false, message: 'Judul informasi wajib diisi.' });
+      const userObj = await getUserFromDb(username);
       if (!userObj || !userObj.isAdmin) return jsonResponse(res, 403, { success: false });
       const id = 'info_' + Date.now();
       await saveAnnouncementToDb(id, { title, content, timestamp: Date.now() });
@@ -16450,8 +16469,15 @@ const server = http.createServer(async (req, res) => {
 
     } else if (parsedUrl.pathname === '/api/admin/update-announcement' && req.method === 'POST') {
       const body = await readBody(req);
-      const { username, id, title, content } = JSON.parse(body);
-      const userObj = await getUserFromDb(username.toLowerCase());
+      let p = {};
+      try { p = JSON.parse(body || '{}'); } catch (e) { return jsonResponse(res, 400, { success: false, message: 'Format request tidak valid.' }); }
+      const username = String(p.username || '').toLowerCase();
+      const id = String(p.id || '').trim();
+      const title = p.title == null ? '' : String(p.title);
+      const content = p.content == null ? '' : String(p.content);
+      if (!id) return jsonResponse(res, 400, { success: false, message: 'ID informasi tidak valid.' });
+      if (!title.trim()) return jsonResponse(res, 400, { success: false, message: 'Judul informasi wajib diisi.' });
+      const userObj = await getUserFromDb(username);
       if (!userObj || !userObj.isAdmin) return jsonResponse(res, 403, { success: false });
       await saveAnnouncementToDb(id, { title, content, timestamp: Date.now() });
       jsonResponse(res, 200, { success: true, message: 'Informasi diperbarui!' });
