@@ -8086,7 +8086,7 @@ async function handleChannelVote() {
 let currentSvgXml = '';
 let currentAmSceneXml = '';
 let currentVectorXml = '';
-var SVG_EXAMPLE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">\n  <circle cx="50" cy="50" r="40" fill="#ef4444"/>\n</svg>';
+var SVG_EXAMPLE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">\\n  <circle cx="50" cy="50" r="40" fill="#ef4444"/>\\n</svg>';
 function initSvgExampleSnippet() {
   var pre = document.getElementById('svg-example-snippet');
   if (pre && !pre.textContent) pre.textContent = SVG_EXAMPLE_SVG;
@@ -8130,9 +8130,9 @@ var SVG_UP_MAX_IMG = 8 * 1024 * 1024;
 var SVG_UP_MAX_CODE = 150000;
 var svgUpObjUrl = null, svgRasterImg = null, svgRasterFile = null, svgFromUpload = false;
 function svgUpSize(n) { return n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
-function svgUpIsSvg(f) { return f.type === 'image/svg+xml' || /\.svg$/i.test(f.name || ''); }
-function svgUpIsXml(f) { return f.type === 'text/xml' || f.type === 'application/xml' || /\.xml$/i.test(f.name || ''); }
-function svgUpIsRaster(f) { return /^image\/(png|jpe?g|webp|gif)$/i.test(f.type || '') || /\.(png|jpe?g|webp|gif)$/i.test(f.name || ''); }
+function svgUpIsSvg(f) { return f.type === 'image/svg+xml' || /\\.svg$/i.test(f.name || ''); }
+function svgUpIsXml(f) { return f.type === 'text/xml' || f.type === 'application/xml' || /\\.xml$/i.test(f.name || ''); }
+function svgUpIsRaster(f) { return /^image\\/(png|jpe?g|webp|gif)$/i.test(f.type || '') || /\\.(png|jpe?g|webp|gif)$/i.test(f.name || ''); }
 function svgSetPreview(file, infoText) {
   var wrap = document.getElementById('svg-file-preview'), empty = document.getElementById('svg-drop-empty');
   var img = document.getElementById('svg-preview-img'), info = document.getElementById('svg-file-info');
@@ -8281,7 +8281,7 @@ async function handleSvgToXml() {
   const svg = String(document.getElementById('svg-code').value || '').trim();
   const url = String(document.getElementById('svg-url').value || '').trim();
   if (!svg && !url) return showToast('Isi kode SVG atau URL file .svg terlebih dahulu.', 'error');
-  if (url && !/^https?:\/\/\S+$/i.test(url)) return showToast('URL file .svg harus diawali http:// atau https://.', 'error');
+  if (url && !/^https?:\\/\\/\\S+$/i.test(url)) return showToast('URL file .svg harus diawali http:// atau https://.', 'error');
   const btn = document.getElementById('btn-svg-xml');
   const loading = document.getElementById('svg-loading');
   const result = document.getElementById('svg-result');
