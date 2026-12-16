@@ -3183,9 +3183,325 @@ const am = {
   }
 };
 
-// ====== SVG TO XML (vamxapi: GET /api/v1/convert/svg-to-xml) ======
+// ====== SVG TO XML (Kompatibel Alight Motion Vector Drawable & Scene XML) ======
 // 1 proses sukses memakai 1 poin limit request (10 request) lewat consumeFeatureQuota('svgToXml');
 // proses gagal mengembalikan limit otomatis (refillQuotaIfNeeded), sama seperti fitur lain.
+function svgNormalizeColor(rawColor, fallback) {
+  const c = String(rawColor || '').trim();
+  if (!c || /^none$/i.test(c) || /^transparent$/i.test(c)) return fallback || '#00000000';
+  if (/^#[0-9a-f]{3}$/i.test(c)) {
+    const h = c.slice(1);
+    return '#' + h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  }
+  if (/^#[0-9a-f]{4}$/i.test(c)) {
+    const h = c.slice(1);
+    return '#' + h[0] + h[0] + h[1] + h[1] + h[2] + h[2] + h[3] + h[3];
+  }
+  if (/^#[0-9a-f]{6}$/i.test(c) || /^#[0-9a-f]{8}$/i.test(c)) return c;
+  const rgbMatch = c.match(/^rgba?\(\s*([0-9.]+)%?\s*,\s*([0-9.]+)%?\s*,\s*([0-9.]+)%?(?:\s*,\s*([0-9.]+)%?)?\s*\)$/i);
+  if (rgbMatch) {
+    const toHex = (n) => Math.max(0, Math.min(255, Math.round(Number(n) || 0))).toString(16).padStart(2, '0');
+    const r = toHex(rgbMatch[1]);
+    const g = toHex(rgbMatch[2]);
+    const b = toHex(rgbMatch[3]);
+    if (rgbMatch[4] != null) {
+      const aVal = Number(rgbMatch[4]);
+      const a = toHex(aVal <= 1 ? aVal * 255 : aVal);
+      return '#' + a + r + g + b;
+    }
+    return '#' + r + g + b;
+  }
+  const named = {
+    black: '#000000', white: '#ffffff', red: '#ff0000', green: '#008000', blue: '#0000ff',
+    yellow: '#ffff00', cyan: '#00ffff', magenta: '#ff00ff', gray: '#808080', grey: '#808080',
+    orange: '#ffa500', purple: '#800080', pink: '#ffc0cb', brown: '#a52a2a'
+  };
+  return named[c.toLowerCase()] || fallback || '#000000';
+}
+
+function normalizeSvgInput(rawSvg) {
+  let svg = String(rawSvg || '').replace(/^\uFEFF/, '').trim();
+  if (!svg) return '';
+  // Hapus deklarasi XML, DOCTYPE, dan komentar agar parser SVG tidak gagal
+  svg = svg.replace(/^<\?xml[\s\S]*?\?>\s*/i, '');
+  svg = svg.replace(/<!DOCTYPE[\s\S]*?>\s*/i, '');
+  svg = svg.replace(/<!--[\s\S]*?-->/g, '');
+
+  // Inline aturan <style> sederhana (.cls { fill:#...; stroke:#...; }) jika ada
+  const classStyles = {};
+  svg = svg.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_, cssText) => {
+    const ruleRe = /\.([a-zA-Z0-9_-]+)\s*\{([^}]*)\}/g;
+    let m;
+    while ((m = ruleRe.exec(cssText)) !== null) {
+      const cls = m[1];
+      const body = m[2];
+      const fillM = body.match(/\bfill\s*:\s*([^;!}]+)/i);
+      const strokeM = body.match(/\bstroke\s*:\s*([^;!}]+)/i);
+      const swM = body.match(/\bstroke-width\s*:\s*([^;!}]+)/i);
+      const opM = body.match(/\b(?:fill-)?opacity\s*:\s*([^;!}]+)/i);
+      classStyles[cls] = {
+        fill: fillM ? fillM[1].trim() : null,
+        stroke: strokeM ? strokeM[1].trim() : null,
+        strokeWidth: swM ? swM[1].trim() : null,
+        opacity: opM ? opM[1].trim() : null
+      };
+    }
+    return '';
+  });
+
+  if (Object.keys(classStyles).length > 0) {
+    svg = svg.replace(/<([a-zA-Z0-9:_-]+)\b([^>]*?)\bclass=["']([^"']+)["']([^>]*)>/g, (full, tag, pre, clsList, post) => {
+      let extra = '';
+      clsList.split(/\s+/).forEach(c => {
+        const st = classStyles[c];
+        if (!st) return;
+        if (st.fill && !/\bfill=/i.test(pre + post + extra)) extra += ' fill="' + st.fill + '"';
+        if (st.stroke && !/\bstroke=/i.test(pre + post + extra)) extra += ' stroke="' + st.stroke + '"';
+        if (st.strokeWidth && !/\bstroke-width=/i.test(pre + post + extra)) extra += ' stroke-width="' + st.strokeWidth + '"';
+        if (st.opacity && !/\b(?:fill-)?opacity=/i.test(pre + post + extra)) extra += ' fill-opacity="' + st.opacity + '"';
+      });
+      return '<' + tag + pre + extra + post + '>';
+    });
+  }
+
+  // Pastikan xmlns standar ada pada <svg>
+  if (/<svg\b/i.test(svg) && !/\bxmlns=/i.test(svg)) {
+    svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+
+  // Pastikan viewBox, width, dan height valid (tidak % atau 0)
+  const svgOpenMatch = svg.match(/<svg\b[^>]*>/i);
+  if (svgOpenMatch) {
+    let openTag = svgOpenMatch[0];
+    const vbMatch = openTag.match(/\bviewBox=["']\s*([+-]?[0-9.]+)[\s,]+([+-]?[0-9.]+)[\s,]+([0-9.]+)[\s,]+([0-9.]+)\s*["']/i);
+    const wMatch = openTag.match(/\bwidth=["']\s*([0-9.]+)(px|pt|dp)?\s*["']/i);
+    const hMatch = openTag.match(/\bheight=["']\s*([0-9.]+)(px|pt|dp)?\s*["']/i);
+
+    let vbW = vbMatch ? parseFloat(vbMatch[3]) : 0;
+    let vbH = vbMatch ? parseFloat(vbMatch[4]) : 0;
+    let numW = wMatch ? parseFloat(wMatch[1]) : 0;
+    let numH = hMatch ? parseFloat(hMatch[1]) : 0;
+
+    if ((!vbW || vbW <= 0) && numW > 0) vbW = numW;
+    if ((!vbH || vbH <= 0) && numH > 0) vbH = numH;
+    if (!vbW || vbW <= 0) vbW = 1080;
+    if (!vbH || vbH <= 0) vbH = 1080;
+    if (!numW || numW <= 0) numW = vbW;
+    if (!numH || numH <= 0) numH = vbH;
+
+    if (!vbMatch) {
+      openTag = openTag.replace(/<svg\b/i, '<svg viewBox="0 0 ' + vbW + ' ' + vbH + '"');
+    }
+    if (/\bwidth=["'][^"']*["']/i.test(openTag)) {
+      openTag = openTag.replace(/\bwidth=["'][^"']*["']/i, 'width="' + numW + '"');
+    } else {
+      openTag = openTag.replace(/<svg\b/i, '<svg width="' + numW + '"');
+    }
+    if (/\bheight=["'][^"']*["']/i.test(openTag)) {
+      openTag = openTag.replace(/\bheight=["'][^"']*["']/i, 'height="' + numH + '"');
+    } else {
+      openTag = openTag.replace(/<svg\b/i, '<svg height="' + numH + '"');
+    }
+    svg = svg.replace(svgOpenMatch[0], openTag);
+  }
+
+  // Normalisasi warna fill & stroke agar tidak hilang saat dikonversi ke Vector Drawable
+  svg = svg.replace(/\b(fill|stroke)=["']([^"']+)["']/gi, (full, attr, val) => {
+    if (/^none$/i.test(val.trim()) || /^url\(/i.test(val.trim())) return full;
+    return attr + '="' + svgNormalizeColor(val, '#000000') + '"';
+  });
+
+  return svg.trim();
+}
+
+function sanitizeXmlForAlightMotion(rawXml) {
+  let xml = String(rawXml || '').replace(/^\uFEFF/, '').trim();
+  // Hapus wrapper markdown ```xml ... ``` jika ada
+  xml = xml.replace(/^```(?:xml)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  // Jika XML ter-escape sebagai string literal (\n atau \")
+  if (!xml.includes('<vector') && xml.includes('\\n')) {
+    xml = xml.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\\"/g, '"');
+  }
+  // Hapus komentar XML & deklarasi XML lama sebelum distandarkan
+  xml = xml.replace(/<!--[\s\S]*?-->/g, '');
+  xml = xml.replace(/^<\?xml[\s\S]*?\?>\s*/i, '');
+
+  // Hapus atribut Android SDK yang sering memicu error saat impor ke Alight Motion
+  xml = xml.replace(/\s+android:autoMirrored="[^"]*"/gi, '');
+  xml = xml.replace(/\s+android:tintMode="[^"]*"/gi, '');
+  xml = xml.replace(/\s+android:tint="[^"]*"/gi, '');
+  xml = xml.replace(/\s+android:opticalInset[a-zA-Z]*="[^"]*"/gi, '');
+
+  // Pastikan xmlns:android ada pada tag <vector>
+  if (/<vector\b/i.test(xml) && !/xmlns:android=/i.test(xml)) {
+    xml = xml.replace(/<vector\b/i, '<vector xmlns:android="http://schemas.android.com/apk/res/android"');
+  }
+
+  // Pastikan width & height valid dalam satuan dp (tidak 0 atau NaN)
+  xml = xml.replace(/android:(width|height)="([^"]*)"/gi, (_, attr, val) => {
+    const num = parseFloat(val);
+    if (!num || isNaN(num) || num <= 0) return 'android:' + attr + '="1080dp"';
+    return 'android:' + attr + '="' + num + 'dp"';
+  });
+
+  // Pastikan viewportWidth & viewportHeight valid (tidak 0 atau NaN)
+  xml = xml.replace(/android:(viewportWidth|viewportHeight)="([^"]*)"/gi, (_, attr, val) => {
+    const num = parseFloat(val);
+    if (!num || isNaN(num) || num <= 0) return 'android:' + attr + '="1080"';
+    return 'android:' + attr + '="' + num + '"';
+  });
+
+  // Normalisasi warna hex (#RGB -> #RRGGBB, #ARGB -> #AARRGGBB, none -> #00000000)
+  xml = xml.replace(/android:(fillColor|strokeColor)="([^"]*)"/gi, (_, attr, val) => {
+    return 'android:' + attr + '="' + svgNormalizeColor(val, '#00000000') + '"';
+  });
+
+  // Hilangkan notasi ilmiah (mis. 1.2e-5) pada pathData yang ditolak parser vektor Alight Motion
+  xml = xml.replace(/android:pathData="([^"]*)"/gi, (_, d) => {
+    const cleanedD = d.replace(/[+-]?(?:\d+\.?\d*|\.\d+)e[+-]?\d+/gi, '0').replace(/\s+/g, ' ').trim();
+    return 'android:pathData="' + cleanedD + '"';
+  });
+
+  // Hapus <path> kosong yang menyebabkan layer vektor rusak di Alight Motion
+  xml = xml.replace(/<path\b[^>]*android:pathData="\s*"[^>]*\/>/gi, '');
+  xml = xml.replace(/<path\b(?![^>]*android:pathData=)[^>]*\/>/gi, '');
+
+  return '<?xml version="1.0" encoding="utf-8"?>\n' + xml.trim();
+}
+
+function localSvgToVectorDrawable(svg) {
+  const norm = normalizeSvgInput(svg);
+  const vbM = norm.match(/\bviewBox=["']\s*([+-]?[0-9.]+)[\s,]+([+-]?[0-9.]+)[\s,]+([0-9.]+)[\s,]+([0-9.]+)\s*["']/i);
+  const wM = norm.match(/\bwidth=["']\s*([0-9.]+)/i);
+  const hM = norm.match(/\bheight=["']\s*([0-9.]+)/i);
+  const vw = vbM ? (parseFloat(vbM[3]) || 1080) : (wM ? (parseFloat(wM[1]) || 1080) : 1080);
+  const vh = vbM ? (parseFloat(vbM[4]) || 1080) : (hM ? (parseFloat(hM[1]) || 1080) : 1080);
+  const w = wM ? (parseFloat(wM[1]) || vw) : vw;
+  const h = hM ? (parseFloat(hM[1]) || vh) : vh;
+
+  const getAttr = (attrs, name) => {
+    const m = attrs.match(new RegExp('\\b' + name + '=["\']([^"\']*)["\']', 'i'));
+    return m ? m[1].trim() : '';
+  };
+
+  const paths = [];
+  const shapeRe = /<(path|rect|circle|ellipse|line|polygon|polyline)\b([^>]*?)\/?>/gi;
+  let m;
+  while ((m = shapeRe.exec(norm)) !== null) {
+    const tag = m[1].toLowerCase();
+    const attrs = m[2];
+    let d = '';
+    if (tag === 'path') {
+      d = getAttr(attrs, 'd');
+    } else if (tag === 'rect') {
+      const x = parseFloat(getAttr(attrs, 'x')) || 0;
+      const y = parseFloat(getAttr(attrs, 'y')) || 0;
+      const rw = parseFloat(getAttr(attrs, 'width')) || 0;
+      const rh = parseFloat(getAttr(attrs, 'height')) || 0;
+      if (rw > 0 && rh > 0) d = 'M' + x + ' ' + y + 'h' + rw + 'v' + rh + 'h-' + rw + 'z';
+    } else if (tag === 'circle') {
+      const cx = parseFloat(getAttr(attrs, 'cx')) || 0;
+      const cy = parseFloat(getAttr(attrs, 'cy')) || 0;
+      const r = parseFloat(getAttr(attrs, 'r')) || 0;
+      if (r > 0) d = 'M' + (cx - r) + ' ' + cy + 'a' + r + ' ' + r + ' 0 1 0 ' + (r * 2) + ' 0a' + r + ' ' + r + ' 0 1 0 -' + (r * 2) + ' 0z';
+    } else if (tag === 'ellipse') {
+      const cx = parseFloat(getAttr(attrs, 'cx')) || 0;
+      const cy = parseFloat(getAttr(attrs, 'cy')) || 0;
+      const rx = parseFloat(getAttr(attrs, 'rx')) || 0;
+      const ry = parseFloat(getAttr(attrs, 'ry')) || 0;
+      if (rx > 0 && ry > 0) d = 'M' + (cx - rx) + ' ' + cy + 'a' + rx + ' ' + ry + ' 0 1 0 ' + (rx * 2) + ' 0a' + rx + ' ' + ry + ' 0 1 0 -' + (rx * 2) + ' 0z';
+    } else if (tag === 'line') {
+      const x1 = parseFloat(getAttr(attrs, 'x1')) || 0;
+      const y1 = parseFloat(getAttr(attrs, 'y1')) || 0;
+      const x2 = parseFloat(getAttr(attrs, 'x2')) || 0;
+      const y2 = parseFloat(getAttr(attrs, 'y2')) || 0;
+      d = 'M' + x1 + ' ' + y1 + 'L' + x2 + ' ' + y2;
+    } else if (tag === 'polygon' || tag === 'polyline') {
+      const pts = getAttr(attrs, 'points').trim().split(/[\s,]+/).map(Number).filter(n => !isNaN(n));
+      if (pts.length >= 4) {
+        const segs = ['M' + pts[0] + ' ' + pts[1]];
+        for (let i = 2; i + 1 < pts.length; i += 2) segs.push('L' + pts[i] + ' ' + pts[i + 1]);
+        if (tag === 'polygon') segs.push('Z');
+        d = segs.join(' ');
+      }
+    }
+    if (!d) continue;
+
+    const rawFill = getAttr(attrs, 'fill');
+    const rawStroke = getAttr(attrs, 'stroke');
+    const fillColor = rawFill ? svgNormalizeColor(rawFill, '#00000000') : (tag === 'line' || tag === 'polyline' ? '#00000000' : '#000000');
+    const strokeColor = rawStroke ? svgNormalizeColor(rawStroke, '#00000000') : '';
+    const strokeWidth = parseFloat(getAttr(attrs, 'stroke-width')) || 0;
+    const fillAlpha = getAttr(attrs, 'fill-opacity') || getAttr(attrs, 'opacity');
+    const strokeAlpha = getAttr(attrs, 'stroke-opacity');
+    const lineCap = getAttr(attrs, 'stroke-linecap');
+    const lineJoin = getAttr(attrs, 'stroke-linejoin');
+    const fillRule = getAttr(attrs, 'fill-rule');
+
+    let pAttrs = 'android:fillColor="' + fillColor + '"';
+    if (fillAlpha && !isNaN(parseFloat(fillAlpha))) pAttrs += ' android:fillAlpha="' + parseFloat(fillAlpha) + '"';
+    if (strokeColor && strokeColor !== '#00000000') {
+      pAttrs += ' android:strokeColor="' + strokeColor + '"';
+      pAttrs += ' android:strokeWidth="' + (strokeWidth > 0 ? strokeWidth : 1) + '"';
+    }
+    if (strokeAlpha && !isNaN(parseFloat(strokeAlpha))) pAttrs += ' android:strokeAlpha="' + parseFloat(strokeAlpha) + '"';
+    if (/^(butt|round|square)$/i.test(lineCap)) pAttrs += ' android:strokeLineCap="' + lineCap.toLowerCase() + '"';
+    if (/^(miter|round|bevel)$/i.test(lineJoin)) pAttrs += ' android:strokeLineJoin="' + lineJoin.toLowerCase() + '"';
+    if (/^evenodd$/i.test(fillRule)) pAttrs += ' android:fillType="evenOdd"';
+    pAttrs += ' android:pathData="' + d.replace(/"/g, '') + '"';
+    paths.push('  <path ' + pAttrs + ' />');
+  }
+
+  if (!paths.length) throw safeErr('SVG tidak memiliki elemen vektor (<path>, <circle>, <rect>, dll) yang valid.');
+  const rawXml = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="' + w + 'dp" android:height="' + h + 'dp" android:viewportWidth="' + vw + '" android:viewportHeight="' + vh + '">\n' + paths.join('\n') + '\n</vector>';
+  return sanitizeXmlForAlightMotion(rawXml);
+}
+
+function buildAlightMotionSceneXml(vectorXml, title) {
+  const clean = sanitizeXmlForAlightMotion(vectorXml);
+  const vwM = clean.match(/android:viewportWidth="([0-9.]+)"/i);
+  const vhM = clean.match(/android:viewportHeight="([0-9.]+)"/i);
+  const w = Math.max(1, Math.round(vwM ? parseFloat(vwM[1]) : 1080));
+  const h = Math.max(1, Math.round(vhM ? parseFloat(vhM[1]) : 1080));
+  const cx = (w / 2).toFixed(6);
+  const cy = (h / 2).toFixed(6);
+  const safeTitle = String(title || 'SVG Vector').replace(/[<>&"']/g, '');
+  const shapes = [];
+  const pathRe = /<path\b([^>]*?)\/?>/gi;
+  let m, idx = 1;
+  while ((m = pathRe.exec(clean)) !== null) {
+    const attrs = m[1];
+    const dM = attrs.match(/android:pathData="([^"]*)"/i);
+    if (!dM || !dM[1].trim()) continue;
+    const fcM = attrs.match(/android:fillColor="([^"]*)"/i);
+    const scM = attrs.match(/android:strokeColor="([^"]*)"/i);
+    const swM = attrs.match(/android:strokeWidth="([^"]*)"/i);
+    let fillHex = (fcM ? fcM[1] : '#ff000000').toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(fillHex)) fillHex = '#ff' + fillHex.slice(1);
+    const hasFill = fillHex !== '#00000000';
+    let strokeBlock = '';
+    if (scM && scM[1] && scM[1].toLowerCase() !== '#00000000') {
+      let sh = scM[1].toLowerCase();
+      if (/^#[0-9a-f]{6}$/.test(sh)) sh = '#ff' + sh.slice(1);
+      const sw = swM ? parseFloat(swM[1]) || 2 : 2;
+      strokeBlock = '\n      <stroke endcap="round" join="round" width="' + sw + '" color="' + sh + '" />';
+    }
+    shapes.push(
+      '    <shape id="' + (1000 + idx) + '" label="Path ' + idx + '" startTime="0" endTime="5000" fillType="' + (hasFill ? 'color' : 'none') + '" mediaFillMode="fill" s=".path">' +
+      '\n      <transform><location value="' + cx + ',' + cy + ',0.000000" /></transform>' +
+      (hasFill ? '\n      <fillColor value="' + fillHex + '" />' : '') +
+      strokeBlock +
+      '\n      <property name="path" type="path" value="' + dM[1].trim() + '" />' +
+      '\n    </shape>'
+    );
+    idx++;
+  }
+  return '<?xml version=\'1.0\' encoding=\'UTF-8\' standalone=\'yes\' ?>\n' +
+    '<scene title="' + safeTitle + '" width="' + w + '" height="' + h + '" exportWidth="' + w + '" exportHeight="' + h + '" precompose="false" bgcolor="#00000000" totalTime="5000" fps="60" modifiedTime="0" amver="4000000" ffver="105" am="com.alightcreative.motion/5.0.0" amplatform="android" retime="off" retimeAdaptFPS="false">\n' +
+    shapes.join('\n') +
+    '\n</scene>';
+}
+
 function svgToXmlRequest(params) {
   return new Promise((resolve, reject) => {
     let u;
@@ -3226,32 +3542,46 @@ function svgToXmlCheck(r, failMsg) {
   return r.data;
 }
 async function convertSvgToXml({ svg, url, publicBase }) {
-  svg = String(svg || '').trim();
+  svg = normalizeSvgInput(svg);
   url = String(url || '').trim();
   if (!svg && !url) throw safeErr('Masukkan kode SVG atau URL file .svg terlebih dahulu.');
   if (url && !/^https?:\/\/\S+$/i.test(url)) throw safeErr('URL file .svg harus diawali http:// atau https://.');
   if (svg.length > SVG_TO_XML_MAX_CHARS) throw safeErr('Ukuran kode SVG terlalu besar (maksimal 1,5 MB).');
-  // Semua konversi SVG ke XML lewat API vamxapi (tidak ada konversi lokal).
-  // Upstream menerima SVG lewat query string GET (batas header ~16KB). SVG panjang (mis. hasil foto / upload file)
-  // dikirim sebagai URL file .svg: lewat server sendiri bila domainnya publik, jika tidak diunggah ke hosting publik sementara.
-  let sendSvg = svg, sendUrl = url, viaUpload = false;
-  if (svg && !url && encodeURIComponent(svg).length > SVG_TO_XML_INLINE_MAX) {
-    if (publicBase && !isPrivateOrLocalBase(publicBase)) {
-      sendUrl = String(publicBase).replace(/\/+$/, '') + '/hd-tmp/' + hdTempStore(Buffer.from(svg, 'utf8'), 'image/svg+xml') + '.svg';
-    } else {
-      sendUrl = await uploadToPublicHost(Buffer.from(svg, 'utf8'), 'image/svg+xml', 'image.svg');
+
+  let cleanXml = '';
+  let viaUpload = false;
+  try {
+    let sendSvg = svg, sendUrl = url;
+    if (svg && !url && encodeURIComponent(svg).length > SVG_TO_XML_INLINE_MAX) {
+      if (publicBase && !isPrivateOrLocalBase(publicBase)) {
+        sendUrl = String(publicBase).replace(/\/+$/, '') + '/hd-tmp/' + hdTempStore(Buffer.from(svg, 'utf8'), 'image/svg+xml') + '.svg';
+      } else {
+        sendUrl = await uploadToPublicHost(Buffer.from(svg, 'utf8'), 'image/svg+xml', 'image.svg');
+      }
+      sendSvg = '';
+      viaUpload = true;
     }
-    sendSvg = '';
-    viaUpload = true;
+    const r = await svgToXmlRequest({ svg: sendSvg, url: sendUrl });
+    const data = svgToXmlCheck(r, 'Konversi SVG ke XML gagal.');
+    const result = (data && data.result) || {};
+    if (!result.xml || typeof result.xml !== 'string') throw safeErr('Respon layanan tidak berisi hasil XML.');
+    cleanXml = sanitizeXmlForAlightMotion(result.xml);
+  } catch (upstreamErr) {
+    // Fallback konversi lokal jika upstream gagal pada input kode SVG
+    if (svg) {
+      console.warn('[SVG TO XML] Upstream gagal, menggunakan konversi lokal AM:', upstreamErr && upstreamErr.message);
+      cleanXml = localSvgToVectorDrawable(svg);
+    } else {
+      throw upstreamErr;
+    }
   }
-  const r = await svgToXmlRequest({ svg: sendSvg, url: sendUrl });
-  const data = svgToXmlCheck(r, 'Konversi SVG ke XML gagal.');
-  const result = (data && data.result) || {};
-  if (!result.xml || typeof result.xml !== 'string') throw safeErr('Respon layanan tidak berisi hasil XML.');
+
+  const amSceneXml = buildAlightMotionSceneXml(cleanXml, 'SVG Vector AM');
   return {
-    format: result.format || 'android-vector-drawable',
-    xml: result.xml,
-    length: Number(result.length) || result.xml.length,
+    format: 'alight-motion-vector-xml',
+    xml: cleanXml,
+    amSceneXml,
+    length: cleanXml.length,
     source: (url && !viaUpload) ? 'url' : 'svg'
   };
 }
@@ -7336,6 +7666,7 @@ async function handleChannelVote() {
 // ====== SVG TO XML (kode SVG / URL .svg -> Android Vector Drawable XML) ======
 // Memakai limit request yang sama dengan fitur lain via endpoint /api/svg-to-xml (consumeFeatureQuota 'svgToXml').
 let currentSvgXml = '';
+let currentAmSceneXml = '';
 var SVG_EXAMPLE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">\\n  <circle cx="50" cy="50" r="40" fill="#ef4444"/>\\n</svg>';
 function initSvgExampleSnippet() {
   var pre = document.getElementById('svg-example-snippet');
@@ -7421,7 +7752,12 @@ function svgRasterToSvg(img, maxSide) {
     }
   }
   var out = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">';
-  Object.keys(groups).forEach(function (k) { out += '<path fill="#' + k + '" d="' + groups[k].join('') + '"/>'; });
+  Object.keys(groups).forEach(function (k) {
+    var segs = groups[k];
+    for (var s = 0; s < segs.length; s += 250) {
+      out += '<path fill="#' + k + '" d="' + segs.slice(s, s + 250).join('') + '"/>';
+    }
+  });
   out += '</svg>';
   return { svg: out, w: w, h: h, runs: runs, colors: Object.keys(groups).length };
 }
@@ -7505,11 +7841,12 @@ function clearSvgUpload() {
 }
 function svgXmlResultHtml(metaText, xml) {
   return '<div class="card" style="padding:12px;">'
-    + '<div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; gap:8px;">'
-    + '<div style="font-size:10px; font-weight:700; text-transform:uppercase; color:var(--ok); letter-spacing:0.06em;">Hasil XML (Vector Drawable)</div>'
-    + '<div style="display:flex; gap:6px; flex-shrink:0;">'
+    + '<div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; gap:8px; flex-wrap:wrap;">'
+    + '<div style="font-size:10px; font-weight:700; text-transform:uppercase; color:var(--ok); letter-spacing:0.06em;">Hasil XML (Siap Impor Alight Motion)</div>'
+    + '<div style="display:flex; gap:6px; flex-shrink:0; flex-wrap:wrap;">'
     + '<button onclick="copySvgXml()" class="btn btn-ghost btn-xs">Copy XML</button>'
-    + '<button onclick="downloadSvgXml()" class="btn btn-ghost btn-xs">Unduh .xml</button>'
+    + '<button onclick="downloadSvgXml()" class="btn btn-ghost btn-xs">Unduh Vector .xml</button>'
+    + '<button onclick="downloadAmSceneXml()" class="btn btn-ghost btn-xs">Unduh Scene AM .xml</button>'
     + '</div></div>'
     + '<div class="mono" style="font-size:10px; color:var(--ok); margin-bottom:8px;">' + escapeHtml(metaText) + '</div>'
     + '<pre class="mono" id="svg-xml-output" style="font-size:10.5px; color:var(--accent-text); white-space:pre-wrap; word-break:break-all; max-height:260px; overflow-y:auto; margin:0; background:var(--bg-0); border:1px solid var(--line); border-radius:8px; padding:10px;">' + escapeHtml(xml) + '</pre>'
@@ -7533,12 +7870,13 @@ async function handleSvgToXml() {
     const data = await res.json();
     if (data.success && data.result && data.result.xml) {
       currentSvgXml = data.result.xml;
-      const meta = (data.result.format || 'android-vector-drawable') + ' • ' + (data.result.length || data.result.xml.length) + ' karakter • sumber: ' + (data.result.source === 'url' ? 'URL file .svg' : 'kode SVG');
+      currentAmSceneXml = data.result.amSceneXml || data.result.xml;
+      const meta = (data.result.format || 'alight-motion-vector-xml') + ' • ' + (data.result.length || data.result.xml.length) + ' karakter • sumber: ' + (data.result.source === 'url' ? 'URL file .svg' : 'kode SVG');
       result.innerHTML = svgXmlResultHtml(meta, data.result.xml);
       result.classList.remove('hide');
       if (data.quotaInfo) { updateQuotaDisplay(data.quotaInfo); updateSvgQuotaDisplay(data.quotaInfo); }
       if (data.orderId) showToast('Order ID: ' + data.orderId, 'order', 5000);
-      showToast('Konversi SVG ke XML berhasil!', 'success');
+      showToast('Konversi SVG ke XML berhasil! Siap diimpor ke Alight Motion.', 'success');
     } else {
       showApiResp(result, data, 'SVG to XML', 'svgxml');
       if (data.quotaInfo) { updateQuotaDisplay(data.quotaInfo); updateSvgQuotaDisplay(data.quotaInfo); }
@@ -7558,7 +7896,19 @@ function downloadSvgXml() {
   const blob = new Blob([currentSvgXml], { type: 'application/xml;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'vector-drawable.xml';
+  a.download = 'alight-motion-vector.xml';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(function() { URL.revokeObjectURL(a.href); }, 800);
+}
+function downloadAmSceneXml() {
+  const xmlData = currentAmSceneXml || currentSvgXml;
+  if (!xmlData) return;
+  const blob = new Blob([xmlData], { type: 'application/xml;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'alight-motion-scene.xml';
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -15936,7 +16286,7 @@ const server = http.createServer(async (req, res) => {
         const total = u ? Number(u.baseQuota || BASE_QUOTA) + Number(u.bonusQuota || 0) : quota.totalQuota;
         return jsonResponse(res, 200, {
           success:true, message:'Konversi berhasil.', orderId: oid,
-          result: { format: converted.format, xml: converted.xml, length: converted.length, source: converted.source },
+          result: { format: converted.format, xml: converted.xml, amSceneXml: converted.amSceneXml, length: converted.length, source: converted.source },
           quotaInfo: { usedQuota: used, totalQuota: total, remainingRequests: Math.max(0, (total - used) * 10) }
         });
       } catch (apiErr) {
