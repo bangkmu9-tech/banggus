@@ -2869,6 +2869,39 @@ function isPrivateOrLocalBase(base) {
   } catch (e) { return true; }
 }
 
+// ====== HOSTING SEMENTARA MILIK SENDIRI (lewat Firebase) ======
+// Di Vercel tiap request bisa dilayani instance berbeda, jadi berkas disimpan di database, bukan di memori.
+const selfHostCtx = new (require('async_hooks').AsyncLocalStorage)();
+const SELF_TMP_PATH = 'settings/tmpMedia';
+const SELF_TMP_TTL = 10 * 60 * 1000;
+const SELF_TMP_CHUNK = 3 * 1024 * 1024;
+
+function selfPublicBase(req) {
+  const env = process.env.PUBLIC_URL;
+  if (env) return env.replace(/\/+$/, '');
+  const host = String((req && req.headers.host) || '');
+  const proto = String((req && req.headers['x-forwarded-proto']) || 'https').split(',')[0].trim();
+  return host ? proto + '://' + host : '';
+}
+
+async function selfHostUpload(buffer, contentType, filename) {
+  const base = selfHostCtx.getStore();
+  if (!base || isPrivateOrLocalBase(base)) return null;
+  const id = crypto.randomBytes(16).toString('hex');
+  const b64 = buffer.toString('base64');
+  const chunks = [];
+  for (let i = 0; i < b64.length; i += SELF_TMP_CHUNK) chunks.push(b64.slice(i, i + SELF_TMP_CHUNK));
+  await set(ref(db, SELF_TMP_PATH + '/' + id), { contentType, chunks, exp: Date.now() + SELF_TMP_TTL });
+  const ext = (String(filename || '').match(/\.(svg|png|jpe?g|webp|gif)$/i) || [])[0] || '';
+  return base + '/tmp-img/' + id + ext.toLowerCase();
+}
+
+async function selfHostRemove(url) {
+  const m = String(url || '').match(/\/tmp-img\/([a-f0-9]{32})/);
+  if (!m) return;
+  try { await remove(ref(db, SELF_TMP_PATH + '/' + m[1])); } catch (e) { console.error('[TMP] gagal hapus:', e.message); }
+}
+
 // Unggah gambar ke hosting publik sementara -> URL publik yang bisa dibaca API upscale
 async function uploadToPublicHost(buffer, contentType, filename, skipHosts) {
   const skip = skipHosts || new Set();
@@ -2890,6 +2923,11 @@ async function uploadToPublicHost(buffer, contentType, filename, skipHosts) {
     return { body, headers: { 'Content-Type': 'multipart/form-data; boundary=' + boundary, 'Content-Length': body.length, 'User-Agent': AM_UA, 'Accept': '*/*' } };
   };
   const errors = [];
+  // 0) domain sendiri (paling andal di Vercel); hosting pihak ketiga hanya cadangan
+  if (!skip.has('self')) try {
+    const own = await selfHostUpload(buffer, contentType, filename);
+    if (own) { skip.add('self'); return own; }
+  } catch (e) { errors.push('self ' + e.message); }
   // 1) catbox.moe
   if (!skip.has('catbox')) try {
     const m = mkMultipart({ reqtype: 'fileupload' }, 'fileToUpload');
@@ -3001,15 +3039,16 @@ async function runXmlConversion(kind, payload) {
   const usedHosts = new Set();
   let source = payload, resolved, data;
   // Bila layanan XML menerima berkas kosong, ulangi lewat hosting lain (maks 3 percobaan).
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 4; attempt++) {
     resolved = await resolveXmlSourceUrl(kind === 'svgtoxml' ? 'svg' : 'img', source, usedHosts);
     const query = kind === 'svgtoxml'
       ? { svg: resolved.sourceUrl, colors: String(colors), apikey: IZZXD_XML_API_KEY }
       : { image: resolved.sourceUrl, colors: String(colors), apikey: IZZXD_XML_API_KEY };
-    ({ data } = await izzxdXmlGet(kind, query));
+    try { ({ data } = await izzxdXmlGet(kind, query)); }
+    finally { await selfHostRemove(resolved.sourceUrl); }
     if (data.status === true || data.status === 'true') break;
     const reason = String(data.error || data.message || 'Layanan XML gagal memproses berkas.');
-    if (attempt === 3 || !/buffer is empty|empty buffer/i.test(reason)) throw safeErr(reason);
+    if (attempt === 4 || !/buffer is empty|empty buffer/i.test(reason)) throw safeErr(reason);
     // Sumber berupa URL tempel: unduh sendiri lalu unggah ulang ke hosting.
     if (resolved.sourceKind === 'url') {
       const dl = await httpRequestBuffer(resolved.sourceUrl, { method: 'GET', headers: { 'User-Agent': AM_UA }, timeout: 60000 }, 3);
@@ -13537,6 +13576,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(400, { 'Content-Type': 'text/plain' });
     return res.end('Bad request.');
   }
+  selfHostCtx.enterWith(selfPublicBase(req));
   trackUserRequest(req, res, parsedUrl);
   res.on('finish', () => {
     const name = req.apiKeyOwner || req.limitUser;
@@ -13674,6 +13714,15 @@ const server = http.createServer(async (req, res) => {
         'X-Content-Type-Options': 'nosniff'
       });
       return res.end();
+
+    } else if (parsedUrl.pathname.indexOf('/tmp-img/') === 0 && (req.method === 'GET' || req.method === 'HEAD')) {
+      const m = parsedUrl.pathname.match(/^\/tmp-img\/([a-f0-9]{32})(\.[a-z]+)?$/);
+      const snap = m ? await get(ref(db, SELF_TMP_PATH + '/' + m[1])) : null;
+      const item = snap && snap.exists() ? snap.val() : null;
+      if (!item || item.exp < Date.now()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
+      const file = Buffer.from(item.chunks.join(''), 'base64');
+      res.writeHead(200, { 'Content-Type': item.contentType, 'Content-Length': file.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" });
+      res.end(req.method === 'HEAD' ? undefined : file);
 
     } else if (parsedUrl.pathname.indexOf('/hd-tmp/') === 0 && req.method === 'GET') {
       const tok = parsedUrl.pathname.slice('/hd-tmp/'.length);
