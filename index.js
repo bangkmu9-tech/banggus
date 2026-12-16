@@ -23,6 +23,11 @@ const config = {
   kyzznekooApiKey: KYZZ_MASTER_KEY
 };
 
+// ====== LINK DOWNLOAD APK RESMI (MediaFire) ======
+// Tombol "Download APK Resmi" mengarah ke tautan MediaFire ini.
+// Boleh diganti lewat environment variable APK_DOWNLOAD_URL tanpa ubah kode.
+const APK_DOWNLOAD_URL = process.env.APK_DOWNLOAD_URL || 'https://www.mediafire.com/file/s5qnytbf2siovc6/BANGGUS+TOOLS.apk/file';
+
 const firebaseConfig = {
   apiKey: "AIzaSyCg1K6T7IZ4ldhX6ehn9uC_KfRrFSSv9ec",
   authDomain: "jualakunbs.firebaseapp.com",
@@ -100,6 +105,15 @@ const SUNTIK_SOSMED_DAILY_LIMIT = 2;
 const CAPCUT_API_URL = 'https://api.izzxd.my.id/api/tools/capcut-pro';
 const CAPCUT_API_KEY = String(process.env.CAPCUT_API_KEY || 'izzxd-i3fvfjr');
 
+// ====== FITUR SVG TO XML ======
+// Mengubah kode SVG (parameter svg) atau URL file .svg (parameter url) menjadi
+// Android Vector Drawable XML via GET https://vamxapi.my.id/api/v1/convert/svg-to-xml.
+// API key dapat dipindahkan ke environment variable SVG_TO_XML_KEY untuk keamanan.
+const SVG_TO_XML_BASE = process.env.SVG_TO_XML_BASE || 'https://vamxapi.my.id';
+const SVG_TO_XML_PATH = process.env.SVG_TO_XML_PATH || '/api/v1/convert/svg-to-xml';
+const SVG_TO_XML_KEY = String(process.env.SVG_TO_XML_KEY || 'vamx_live_ab16f112429f94a1c2bab79257b8a0d7');
+const SVG_TO_XML_TIMEOUT = 60000;
+
 // ====== CLOUDFLARE TURNSTILE ======
 // Dipakai di: Login, Register, Alight Motion, HD Foto, CapCut Pro, Suntik Sosmed, Vote Saluran, React WhatsApp, Netflix Premium.
 // Sebaiknya simpan di environment variable TURNSTILE_SITE_KEY / TURNSTILE_SECRET_KEY (nilai di bawah hanya cadangan).
@@ -161,6 +175,7 @@ const FEATURE_ACCESS_DEFAULTS = {
   hdfoto: { enabled: true, vipOnly: false },
   fotolive: { enabled: true, vipOnly: false },
   capcutPro: { enabled: true, vipOnly: false },
+  svgToXml: { enabled: true, vipOnly: false },
   instagramLikes: { enabled: true, vipOnly: false },
   channelVote: { enabled: true, vipOnly: false },
   whatsappReact: { enabled: true, vipOnly: false },
@@ -176,7 +191,7 @@ const FEATURE_ACCESS_DEFAULTS = {
   contact: { enabled: true, vipOnly: false }
 };
 // Fitur yang dapat dikontrol admin melalui panel akses fitur.
-const ADMIN_CONTROLLABLE_FEATURES = ['generator', 'hdfoto', 'fotolive', 'capcutPro', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
+const ADMIN_CONTROLLABLE_FEATURES = ['generator', 'hdfoto', 'fotolive', 'capcutPro', 'svgToXml', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
 function resolveFeatureId(id) {
   const s = String(id || '').toLowerCase();
   return ADMIN_CONTROLLABLE_FEATURES.find(f => f.toLowerCase() === s) || null;
@@ -272,7 +287,7 @@ async function checkFeatureAccessForUser(username, featureId) {
 
 // ====== KONTROL AKSES PER ENDPOINT API (admin): Semua User atau VIP Saja ======
 function listControllableApiPaths() {
-  return ['/api/alightmotion/v5/magiclink', '/api/alightmotion/v5/verifikasi'].concat(KYZZ_TOOLS_ENDPOINTS.map(e => e.path));
+  return ['/api/alightmotion/v5/magiclink', '/api/alightmotion/v5/verifikasi', '/api/svg-to-xml'].concat(KYZZ_TOOLS_ENDPOINTS.map(e => e.path));
 }
 function apiAccessKey(apiPath) { return String(apiPath).replace(/\//g, '|'); }
 async function getApiAccessFromDb() {
@@ -3165,6 +3180,65 @@ const am = {
   }
 };
 
+// ====== SVG TO XML (vamxapi: GET /api/v1/convert/svg-to-xml) ======
+// 1 proses sukses memakai 1 poin limit request (10 request) lewat consumeFeatureQuota('svgToXml');
+// proses gagal mengembalikan limit otomatis (refillQuotaIfNeeded), sama seperti fitur lain.
+function svgToXmlRequest(params) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(SVG_TO_XML_BASE + SVG_TO_XML_PATH); } catch (e) { return reject(safeErr('Konfigurasi SVG to XML tidak valid')); }
+    if (params) Object.keys(params).forEach(k => { if (params[k] !== '' && params[k] != null) u.searchParams.set(k, params[k]); });
+    const lib = u.protocol === 'http:' ? http : https;
+    const req = lib.request({
+      protocol: u.protocol, hostname: u.hostname, port: u.port || 443,
+      path: u.pathname + u.search, method: 'GET',
+      headers: { 'Accept': 'application/json', 'x-api-key': SVG_TO_XML_KEY, 'User-Agent': AM_UA },
+      timeout: SVG_TO_XML_TIMEOUT
+    }, (res) => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let data;
+        try { data = JSON.parse(text); } catch (e) { data = { status: false, message: text.substring(0, 300) }; }
+        resolve({ httpStatus: res.statusCode, data });
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('Timeout')));
+    req.on('error', (e) => { console.error('[SVG TO XML] Koneksi gagal:', e && e.message); reject(safeErr('Tidak dapat terhubung ke layanan SVG to XML, coba lagi nanti')); });
+    req.end();
+  });
+}
+function svgToXmlCheck(r, failMsg) {
+  const ok = !!r && apiIsSuccess(r.httpStatus, r.data);
+  if (!ok) {
+    const code = r && r.httpStatus;
+    const upstreamMsg = r && r.data && typeof r.data.message === 'string' ? r.data.message : '';
+    console.error('[SVG TO XML] GAGAL HTTP', code, '|', upstreamMsg.substring(0, 300));
+    if (code === 401 || code === 403) throw safeErr('API key SVG to XML tidak valid atau tidak punya akses.');
+    if (code === 404) throw safeErr('Endpoint SVG to XML tidak ditemukan.');
+    if (code === 429) throw safeErr('Layanan SVG to XML sedang dibatasi (rate limit), coba lagi sebentar.');
+    throw safeErr(upstreamMsg || failMsg);
+  }
+  return r.data;
+}
+async function convertSvgToXml({ svg, url }) {
+  svg = String(svg || '').trim();
+  url = String(url || '').trim();
+  if (!svg && !url) throw safeErr('Masukkan kode SVG atau URL file .svg terlebih dahulu.');
+  if (url && !/^https?:\/\/\S+$/i.test(url)) throw safeErr('URL file .svg harus diawali http:// atau https://.');
+  const r = await svgToXmlRequest({ svg, url });
+  const data = svgToXmlCheck(r, 'Konversi SVG ke XML gagal.');
+  const result = (data && data.result) || {};
+  if (!result.xml || typeof result.xml !== 'string') throw safeErr('Respon layanan tidak berisi hasil XML.');
+  return {
+    format: result.format || 'android-vector-drawable',
+    xml: result.xml,
+    length: Number(result.length) || result.xml.length,
+    source: url ? 'url' : 'svg'
+  };
+}
+
 // ====== API KYZZNEKOO TOOLS (14 endpoint: tools, imgbb, search, stalk, download) ======
 // Endpoint lokal mengikuti path upstream persis (mis. GET /api/tools/sc_ml?q=).
 // Server memanggil https://api.kyzznekoo.my.id dengan X-apikey tools (rahasia, tidak pernah dikirim ke browser),
@@ -3286,6 +3360,8 @@ const FEATURE_ROUTES = [
     api: ['/api/live/check-quota', '/api/live/publish'] },
   { id: 'capcutpro', name: 'CapCut Pro', path: '/capcut-pro', aliases: ['/capcut', '/capcutpro'],
     api: ['/api/capcut-pro'] },
+  { id: 'svgToXml', name: 'SVG to XML', path: '/svg-to-xml', aliases: ['/svg-xml', '/svg2xml', '/svg', '/svgtoxml'],
+    api: ['/api/svg-to-xml'] },
   { id: 'instagramLikes', name: 'Suntik Sosmed', path: '/instagram-likes', aliases: ['/ig-likes', '/instagramlikes', '/instagram', '/ig'],
     api: ['/api/instagram', '/api/instagram-likes', '/api/instagram/daily'] },
   { id: 'channelVote', name: 'Vote Saluran', path: '/vote-saluran', aliases: ['/vote-channel', '/votesaluran'],
@@ -3743,6 +3819,15 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
 .bai-fmeta b{font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bai-fmeta i{font-style:normal;font-size:10.5px;color:var(--text-2,#727b8a)}
 .bai-fdl{flex:0 0 auto;font-size:11.5px;font-weight:700;color:var(--accent,#3b7de6)}
+.bai-fext{flex:0 0 auto;font-size:9px;font-weight:800;letter-spacing:.05em;padding:3px 6px;border-radius:6px;background:var(--err-soft,rgba(232,104,106,.14));color:#f4a6a7}
+.bai-fpre{margin:6px 0 4px;border:1px solid var(--line-2,#2d333f);border-radius:10px;overflow:hidden;background:#090b0f}
+.bai-fpre .bai-code-bar{display:flex;align-items:center;gap:8px;padding:6px 10px;background:#12151b;font-size:11px;color:var(--text-2,#727b8a)}
+.bai-fpre .bai-code-bar .bai-fext{background:var(--accent-soft,rgba(59,125,230,.14));color:var(--accent,#3b7de6)}
+.bai-fpre pre{margin:0;padding:12px;overflow-x:auto}
+.bai-fpre pre code{background:none;padding:0;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#d7dce5;white-space:pre}
+.bai-tree{margin:8px 0 4px;padding:11px 13px;border:1px solid var(--line-2,#2d333f);border-radius:10px;background:#0c0e13;overflow-x:auto}
+.bai-tree .bai-tree-title{font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--text-2,#727b8a);margin-bottom:7px}
+.bai-tree pre{margin:0;font:11.5px/1.65 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#c7cedb;white-space:pre}
 .bai-user .bai-fcard{align-self:flex-end}
 .bai-user .bai-meta{justify-content:flex-end}
 .bai-attach-main{display:flex;align-items:center;gap:8px;min-width:0}
@@ -3821,7 +3906,7 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
   var root=el('banggus-ai-messages');root.innerHTML='';
   var th=activeThread(),saved=(th&&th.msgs)||[];
   if(!saved.length){welcome();return;}
-  saved.forEach(function(m){addMsg(m.role,m.content,{time:m.t,files:m.files,image:m.thumb||null});});
+  saved.forEach(function(m){addMsg(m.role,m.content,{time:m.t,files:m.files,image:m.thumb||null,b12:!!m.b12});});
  }
  function renderSide(){
   var list=el('bai-thread-list');if(!list)return;
@@ -3950,7 +4035,8 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
  function render(md){
   var fence=BT+BT+BT,lines=String(md).replace(/\r/g,'').split('\n'),out=[],i=0;
   var reUl=/^\s*[-*\u2022]\s+/,reOl=/^\s*\d+[.)]\s+/,reQ=/^>\s?/,reH=/^(#{1,4})\s+(.*)$/;
-  function special(l){return l.trim().indexOf(fence)===0||reH.test(l)||reUl.test(l)||reOl.test(l)||reQ.test(l);}
+  var reTree=/^[\s\u251c\u2514\u2502\u2500\-*a-zA-Z0-9_./()]+$/;
+  function special(l){return l.trim().indexOf(fence)===0||reH.test(l)||reUl.test(l)||reOl.test(l)||reQ.test(l)||(/[\u251c\u2514\u2502]/.test(l)&&reTree.test(l.trim()));}
   while(i<lines.length){
    var ln=lines[i],m;
    if(ln.trim().indexOf(fence)===0){
@@ -3962,6 +4048,11 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
    if(reUl.test(ln)){var ul=[];while(i<lines.length&&reUl.test(lines[i])){ul.push('<li>'+inline(lines[i].replace(reUl,''))+'</li>');i++;}out.push('<ul>'+ul.join('')+'</ul>');continue;}
    if(reOl.test(ln)){var ol=[];while(i<lines.length&&reOl.test(lines[i])){ol.push('<li>'+inline(lines[i].replace(reOl,''))+'</li>');i++;}out.push('<ol>'+ol.join('')+'</ol>');continue;}
    if(reQ.test(ln)){var q=[];while(i<lines.length&&reQ.test(lines[i])){q.push(inline(lines[i].replace(reQ,'')));i++;}out.push('<blockquote>'+q.join('<br>')+'</blockquote>');continue;}
+   if(/[\u251c\u2514\u2502]/.test(ln)&&reTree.test(ln.trim())){
+    var tl=[ln];i++;
+    while(i<lines.length&&lines[i].trim()&&/[\u251c\u2514\u2502]/.test(lines[i])&&reTree.test(lines[i].trim())){tl.push(lines[i]);i++;}
+    out.push('<div class="bai-tree"><pre>'+esc(tl.join('\n'))+'</pre></div>');continue;
+   }
    if(!ln.trim()){i++;continue;}
    var p=[inline(ln)];i++;
    while(i<lines.length&&lines[i].trim()&&!special(lines[i])){p.push(inline(lines[i]));i++;}
@@ -4075,15 +4166,69 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
  function b64ToUrl(b64,mime){
   try{var bin=atob(b64),u=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return URL.createObjectURL(new Blob([u],{type:mime||'text/plain'}));}catch(e){return '';}
  }
- function fileCard(f){
+ function b64ToText(b64){
+  try{var bin=atob(String(b64||''));var u=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return new TextDecoder().decode(u);}catch(e){return '';}
+ }
+ var PREVIEW_TEXT_EXT=/\.(txt|md|markdown|json|jsonc|js|mjs|cjs|jsx|ts|tsx|html?|css|scss|sass|less|py|java|kt|kts|dart|go|rs|rb|php|c|h|cpp|cc|cs|swift|sql|yml|yaml|xml|sh|bash|zsh|toml|ini|cfg|conf|properties|gradle|vue|svelte|lua|pl|r)$/i;
+ function fileCard(f,enhanced){
   var url=f.url||(f.b64?b64ToUrl(f.b64,f.mime):'');
   if(url&&!f.url)f.url=url;
   var a=document.createElement(url?'a':'div');a.className='bai-fcard'+(url?'':' off');
   if(url){a.href=url;a.download=f.name||'file.txt';}
-  a.innerHTML='<span class="bai-fic">FILE</span><span class="bai-fmeta"><b></b><i></i></span>'+(url?'<span class="bai-fdl">Unduh</span>':'');
+  a.innerHTML='<span class="bai-fic">FILE</span><span class="bai-fmeta"><b></b><i></i></span>'+(enhanced&&f.extLabel?'<span class="bai-fext"></span>':'')+(url?'<span class="bai-fdl">Unduh</span>':'');
   a.querySelector('b').textContent=f.name||'file';
-  a.querySelector('i').textContent=human(f.size)+(url?'':' \u00b7 tidak tersimpan setelah halaman dimuat ulang');
+  if(enhanced&&f.extLabel)a.querySelector('.bai-fext').textContent=f.extLabel;
+  var meta=(f.lines?f.lines+' baris \u00b7 ':'')+(f.extLabel?f.extLabel+' \u00b7 ':'')+human(f.size||0);
+  a.querySelector('i').textContent=meta+(url?'':' \u00b7 tidak tersimpan setelah halaman dimuat ulang');
   return a;
+ }
+ function filePreview(f){
+  if(!f||!f.b64||!PREVIEW_TEXT_EXT.test(f.name||''))return null;
+  var text=b64ToText(f.b64);
+  if(!text||text.length>120000)return null;
+  var d=document.createElement('div');d.className='bai-fpre bai-code';
+  var bar=document.createElement('div');bar.className='bai-code-bar';
+  var left=document.createElement('span');left.textContent='File: '+(f.name||'');
+  var chip=document.createElement('span');chip.className='bai-fext';chip.textContent=f.extLabel||'TXT';
+  var btn=document.createElement('button');btn.type='button';btn.className='bai-copy';btn.setAttribute('data-copy','code');btn.textContent='Salin';
+  bar.appendChild(left);bar.appendChild(chip);bar.appendChild(btn);
+  var pre=document.createElement('pre');var code=document.createElement('code');code.textContent=text;pre.appendChild(code);
+  d.appendChild(bar);d.appendChild(pre);
+  return d;
+ }
+ function treeFromPaths(names){
+  var root={children:{}};
+  names.forEach(function(n){
+    var parts=String(n||'').split('/').filter(Boolean);var node=root;
+    parts.forEach(function(p,idx){
+      var last=idx===parts.length-1;
+      node.children[p]=node.children[p]||{children:{},file:last};
+      node=node.children[p];
+    });
+  });
+  var lines=[];
+  function walk(node,prefix){
+    var keys=Object.keys(node.children).sort(function(a,b){
+      var da=node.children[a].file?1:0,db=node.children[b].file?1:0;
+      return da-db||a.localeCompare(b);
+    });
+    keys.forEach(function(k,i){
+      var last=i===keys.length-1;
+      lines.push(prefix+(last?'\u2514\u2500\u2500 ':'\u251c\u2500\u2500 ')+k);
+      if(!node.children[k].file)walk(node.children[k],prefix+(last?'    ':'\u2502   '));
+    });
+  }
+  walk(root,'');
+  return lines;
+ }
+ function treeCard(files){
+  var names=(files||[]).map(function(f){return f&&f.name;}).filter(Boolean);
+  if(names.length<2)return null;
+  var d=document.createElement('div');d.className='bai-tree';
+  var t=document.createElement('div');t.className='bai-tree-title';t.textContent='Struktur proyek';
+  var pre=document.createElement('pre');pre.textContent=treeFromPaths(names).join('\n');
+  d.appendChild(t);d.appendChild(pre);
+  return d;
  }
  function addMsg(role,content,o){
   o=o||{};
@@ -4101,7 +4246,14 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
    if(o.image){var im=document.createElement('img');im.className='bai-msg-img';im.src=o.image;im.alt='Foto terkirim';bub.insertBefore(im,bub.firstChild);}
    body.appendChild(bub);
   }
-  (o.files||[]).forEach(function(f){body.appendChild(fileCard(f));});
+  if(o.files&&o.files.length){
+   if(o.b12){var tc=treeCard(o.files);if(tc)body.appendChild(tc);}
+   o.files.forEach(function(f){
+    body.appendChild(fileCard(f,o.b12));
+    var pv=o.b12?filePreview(f):null;
+    if(pv)body.appendChild(pv);
+   });
+  }
   var meta=document.createElement('div');meta.className='bai-meta';
   var ts=document.createElement('span');ts.textContent=fmtTime(o.time||Date.now());meta.appendChild(ts);
   if(!o.error&&String(raw).trim()){
@@ -4336,8 +4488,8 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
     if(image)payload.image={name:image.name,data:image.data};
     var d=await post('/api/banggus-ai/chat',payload,ctrl.signal);
     typing(false);
-    var aFiles=(d.files||[]).map(function(f){return {name:f.name,size:f.size,mime:f.mime,b64:f.data};});
-    addMsg('assistant',d.response,{files:aFiles});
+    var aFiles=(d.files||[]).map(function(f){return {name:f.name,size:f.size,mime:f.mime,b64:f.data,lines:f.lines,extLabel:f.extLabel};});
+    addMsg('assistant',d.response,{files:aFiles,b12:!!d.banggus12});
     var now=Date.now(),LIM=200*1024;
     var th=activeThread();if(!th){th=newThreadObj('chat');state.threads.unshift(th);state.activeId=th.id;persistActive();}
     var um={role:'user',content:message,t:now},am={role:'assistant',content:d.response,t:now};
@@ -4347,7 +4499,8 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
      th.digests=th.digests||[];th.digests.unshift(um.digest);th.digests=th.digests.slice(0,8);
     }
     if(image)um.thumb=image.thumb||'';
-    if(aFiles.length)am.files=aFiles.map(function(f){return {name:f.name,size:f.size,mime:f.mime,b64:f.size<=LIM?f.b64:''};});
+    if(aFiles.length)am.files=aFiles.map(function(f){return {name:f.name,size:f.size,mime:f.mime,lines:f.lines,extLabel:f.extLabel,b64:f.size<=LIM?f.b64:''};});
+    am.b12=!!d.banggus12;
     th.msgs.push(um,am);state.msgs=th.msgs;
     if(!th.title)th.title=deriveTitle(message||(file?file.name:(image?'Foto dikirim':'')));
     th.updatedAt=now;
@@ -4910,6 +5063,19 @@ const htmlTemplate = `<!DOCTYPE html>
   @keyframes bgsFade { to { opacity:1; } }
   @keyframes bgsLoad { to { transform:scaleX(1); } }
   @media (prefers-reduced-motion: reduce) { #bgs-splash *, #bgs-splash { animation-duration:.01s !important; animation-delay:0s !important; } }
+  /* ===== Modal rekomendasi gabung saluran WhatsApp ===== */
+  #ch-prompt-overlay{position:fixed;inset:0;z-index:2147483100;background:rgba(8,10,14,.68);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:18px;}
+  #ch-prompt-overlay.hide{display:none;}
+  #ch-prompt-box{width:100%;max-width:380px;background:var(--bg-1,#15181d);border:1px solid var(--line-2,#2d333f);border-radius:18px;padding:22px 20px 18px;box-shadow:0 22px 60px rgba(0,0,0,.5);color:var(--text-0,#e8ebf0);font-family:'Inter',system-ui,sans-serif;text-align:center;animation:chPop .28s ease;}
+  @keyframes chPop{from{opacity:0;transform:translateY(14px) scale(.97);}to{opacity:1;transform:none;}}
+  #ch-prompt-box .ch-ic{width:56px;height:56px;margin:0 auto 12px;border-radius:16px;background:#25D366;color:#fff;display:flex;align-items:center;justify-content:center;}
+  #ch-prompt-box h3{font-size:16px;font-weight:700;margin:0 0 8px;}
+  #ch-prompt-box p{font-size:12.5px;line-height:1.6;color:var(--text-2,#9aa3b2);margin:0 0 16px;}
+  #ch-prompt-box .ch-actions{display:flex;flex-direction:column;gap:9px;}
+  #ch-prompt-box .ch-btn{display:block;width:100%;padding:11px 14px;border-radius:11px;font-size:13px;font-weight:700;cursor:pointer;border:none;font-family:inherit;}
+  #ch-prompt-box .ch-primary{background:#25D366;color:#fff;}
+  #ch-prompt-box .ch-primary:hover{filter:brightness(1.06);}
+  #ch-prompt-box .ch-ghost{background:transparent;color:var(--text-2,#9aa3b2);border:1px solid var(--line-2,#2d333f);}
 </style>
 </head>
 <body>
@@ -4940,6 +5106,17 @@ const htmlTemplate = `<!DOCTYPE html>
 })();
 </script>
 <div id="toast-container"></div>
+<div id="ch-prompt-overlay" class="hide" onclick="if(event.target===this)closeChannelPrompt()">
+  <div id="ch-prompt-box" role="dialog" aria-modal="true" aria-labelledby="ch-prompt-title">
+    <div class="ch-ic"><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.44 1.32 4.95L2 22l5.3-1.39c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.83 14.08c-.25.7-1.45 1.33-2.02 1.42-.52.08-1.16.11-1.87-.12-.43-.14-.99-.32-1.7-.63-3-1.29-4.95-4.31-5.1-4.51-.15-.2-1.22-1.62-1.22-3.09s.77-2.19 1.05-2.49c.27-.3.6-.37.8-.37.2 0 .4 0 .58.01.19.01.44-.07.69.53.25.6.86 2.08.93 2.23.08.15.13.33.02.53-.1.2-.15.32-.3.5-.15.17-.31.39-.45.53-.15.15-.31.31-.13.61.18.3.79 1.31 1.7 2.12 1.17 1.04 2.15 1.36 2.45 1.51.3.15.48.13.66-.08.18-.2.76-.89.97-1.19.2-.3.4-.25.67-.15.28.1 1.74.82 2.04.97.3.15.5.22.57.35.08.12.08.7-.17 1.4z"/></svg></div>
+    <h3 id="ch-prompt-title">Gabung Saluran WhatsApp Dulu</h3>
+    <p>Sebelum lanjut ke menu fitur, gabung ke saluran resmi BANGGUS agar tidak ketinggalan update fitur, pengumuman, dan cara pakai terbaru. Tekan tombol di bawah untuk bergabung.</p>
+    <div class="ch-actions">
+      <button type="button" class="ch-btn ch-primary" onclick="joinChannelPrompt()">Gabung Saluran Sekarang</button>
+      <button type="button" class="ch-btn ch-ghost" onclick="closeChannelPrompt()">Nanti saja</button>
+    </div>
+  </div>
+</div>
 <div class="app-shell">
   <div class="topbar">
     <div style="display:flex; align-items:center; gap:10px;">
@@ -4989,6 +5166,7 @@ const htmlTemplate = `<!DOCTYPE html>
     <button onclick="switchView('hdfoto')" data-nav="hdfoto" class="nav-link hd-nav"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>HD Foto<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
     <button onclick="switchView('fotolive')" data-nav="fotolive" class="nav-link live-nav"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="13" height="14" rx="2"/><path d="M15 10.8l6-3.4v9.2l-6-3.4z"/></svg>Foto Live<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
     <button onclick="switchView('capcutpro')" data-nav="capcutpro" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5l4 14M12 5l4 14"/></svg>CapCut Pro<span id="capcut-nav-badge" class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">PRO</span></button>
+    <button onclick="switchView('svgToXml')" data-nav="svgToXml" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 6 2 12 8 18"/><polyline points="16 6 22 12 16 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>SVG to XML<span class="badge badge-info" style="margin-left:auto; font-size:9px; padding:1px 6px;">XML</span></button>
     <button onclick="switchView('instagramLikes')" data-nav="instagramLikes" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1"/></svg>Suntik Sosmed<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">3 Layanan</span></button>
     <button onclick="switchView('channelVote')" data-nav="channelVote" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="20" x2="6" y2="12"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="18" y1="20" x2="18" y2="16"/><line x1="2" y1="20" x2="22" y2="20"/></svg>Vote Saluran<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
     <button onclick="switchView('whatsappReact')" data-nav="whatsappReact" class="nav-link"><span style="font-size:16px;">💬</span> React WhatsApp<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
@@ -5651,6 +5829,46 @@ const htmlTemplate = `<!DOCTYPE html>
       </div>
     </div>
 
+    <div id="section-svgToXml" class="hide" style="display:flex; flex-direction:column; gap:10px;">
+      <div class="card" style="padding:14px; border-color:rgba(16,185,129,0.35);">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <div style="width:34px; height:34px; border-radius:9px; background:rgba(16,185,129,0.12); display:flex; align-items:center; justify-content:center; color:#34d399; flex-shrink:0;">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 6 2 12 8 18"/><polyline points="16 6 22 12 16 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>
+          </div>
+          <div style="min-width:0; flex:1;"><div class="section-head" style="margin:0;">SVG to XML</div><div id="svg-access-text" style="font-size:10.5px;color:var(--text-2);">Memuat akses...</div></div>
+          <span class="badge badge-ok"><span class="online-dot"></span>Ready</span>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px;">
+          <div class="stat" style="border-color:rgba(16,185,129,0.3);"><div><div class="stat-label">Limit Request</div><div id="svg-quota-display" class="stat-value">0 request</div></div></div>
+          <div class="stat" style="border-color:rgba(16,185,129,0.3);"><div><div class="stat-label">Output</div><div class="stat-value" style="font-size:12px; margin-top:5px; color:#34d399;">Vector Drawable XML</div></div></div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:8px; margin-top:12px;">
+          <div>
+            <label class="field-label">Kode SVG <span style="color:var(--text-2);font-weight:400;">(tempel kode svg; kosongkan bila memakai URL)</span></label>
+            <textarea id="svg-code" class="inp mono" rows="6" style="width:100%; resize:vertical; font-size:11px;" placeholder='&lt;svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"&gt;
+  &lt;circle cx="50" cy="50" r="40" fill="#ef4444"/&gt;
+&lt;/svg&gt;' autocomplete="off"></textarea>
+          </div>
+          <div>
+            <label class="field-label">URL File .svg <span style="color:var(--text-2);font-weight:400;">(alternatif kode SVG)</span></label>
+            <input type="url" id="svg-url" class="inp mono" placeholder="https://example.com/gambar.svg" autocomplete="off">
+          </div>
+          <div style="padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--bg-0);">
+            <div style="font-size:11px; font-weight:700; color:var(--info); margin-bottom:6px;">Cara mengisi</div>
+            <div style="font-size:10.5px; color:var(--text-2); line-height:1.6;">
+              <div>1. Tempel kode SVG pada kolom "Kode SVG", atau isi URL file .svg pada kolom "URL File .svg". Salah satu saja yang diisi.</div>
+              <div>2. Contoh kode SVG yang bisa langsung dicoba:</div>
+            </div>
+            <pre class="mono" id="svg-example-snippet" style="font-size:10px; color:var(--accent-text); white-space:pre-wrap; word-break:break-all; background:var(--bg-1); border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin:6px 0 8px;"></pre>
+            <button type="button" onclick="fillSvgExample()" class="btn btn-ghost btn-xs">Isi Contoh Kode SVG</button>
+          </div>
+          <button id="btn-svg-xml" onclick="handleSvgToXml()" class="btn" style="background:linear-gradient(135deg,#10b981,#059669); color:white;">Konversi ke XML</button>
+        </div>
+        <div id="svg-loading" class="hide" style="font-size:11px; color:var(--text-2); text-align:center; padding:10px;">Mengonversi SVG ke XML...</div>
+        <div id="svg-result" class="hide" style="margin-top:10px;"></div>
+      </div>
+    </div>
+
     <div id="section-instagramLikes" class="hide" style="display:flex;flex-direction:column;gap:10px;">
       <div class="card" style="padding:14px;border-color:rgba(236,72,153,.35);">
         <div class="section-head" style="margin:0;">Suntik Sosmed</div>
@@ -6110,10 +6328,10 @@ const htmlTemplate = `<!DOCTYPE html>
           <div style="background:var(--bg-2);border-radius:10px;padding:10px;"><div style="font-size:10px;color:var(--text-2);">Format</div><b style="font-size:12px;">Android APK</b></div>
           <div style="background:var(--bg-2);border-radius:10px;padding:10px;"><div style="font-size:10px;color:var(--text-2);">Ukuran</div><b style="font-size:12px;">± 619 KB</b></div>
         </div>
-        <a href="/download/banggus-tools.apk" class="btn btn-primary" style="width:100%;max-width:340px;text-decoration:none;display:flex;align-items:center;justify-content:center;gap:8px;" download="BANGGUS TOOLS.apk">
+        <a href="${APK_DOWNLOAD_URL}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="width:100%;max-width:340px;text-decoration:none;display:flex;align-items:center;justify-content:center;gap:8px;">
           <span>⬇</span> Download APK Resmi
         </a>
-        <div style="font-size:10.5px;color:var(--text-2);line-height:1.6;">Unduh file APK, lalu buka file tersebut di perangkat Android untuk memasangnya. Android mungkin meminta izin instalasi dari sumber ini.</div>
+        <div style="font-size:10.5px;color:var(--text-2);line-height:1.6;">Tombol membuka halaman MediaFire; klik tombol unduh di sana untuk mendapatkan file APK. Setelah terunduh, buka file di perangkat Android untuk memasangnya. Android mungkin meminta izin instalasi dari sumber ini.</div>
       </div>
     </div>
 
@@ -6746,6 +6964,27 @@ function showToast(message, type = 'info', duration = 3000) {
   setTimeout(() => { toast.classList.remove('show'); setTimeout(() => toast.remove(), 350); }, duration);
 }
 
+/* ===== Modal rekomendasi gabung saluran WhatsApp (muncul setiap masuk) ===== */
+const CHANNEL_PROMPT_URL = 'https://whatsapp.com/channel/0029VbEuCRu1Hsq1D2Uax53T';
+const CHANNEL_PROMPT_FEATURE_VIEWS = ['hdfoto','fotolive','capcutpro','svgToXml','instagramLikes','channelVote','whatsappReact','netflixPremium','viuPremium','cinema','restApi','vipshop','apkDownload'];
+function channelPromptOverlay() { return document.getElementById('ch-prompt-overlay'); }
+function maybeShowChannelPrompt(kind, viewName) {
+  if (!loggedInUsername) return;
+  if (kind === 'menu' && CHANNEL_PROMPT_FEATURE_VIEWS.indexOf(viewName) === -1) return;
+  const ov = channelPromptOverlay();
+  if (!ov || !ov.classList.contains('hide')) return; // hindari dobel tumpuk di satu muat halaman
+  ov.classList.remove('hide');
+}
+function joinChannelPrompt() {
+  try { window.open(CHANNEL_PROMPT_URL, '_blank', 'noopener'); } catch (e) { window.location.href = CHANNEL_PROMPT_URL; }
+  closeChannelPrompt();
+  showToast('Jangan lupa gabung ke saluran agar tidak ketinggalan update!', 'success');
+}
+function closeChannelPrompt() {
+  const ov = channelPromptOverlay();
+  if (ov) ov.classList.add('hide');
+}
+
 async function sendOnlineHeartbeat() {
   if (!loggedInUsername) return;
   try {
@@ -6812,7 +7051,7 @@ function switchView(viewName) {
   document.body.classList.toggle('chat-wide', viewName === 'chat');
   document.querySelectorAll('[data-nav]').forEach(el => { el.classList.toggle('active', el.dataset.nav === viewName); });
   { const dr = document.getElementById('nav-drawer'); if (dr && dr.classList.contains('open')) toggleMenu(); }
-  ['terminal-view','section-profile','section-announcement','section-chat','section-admin','section-request','section-vipshop','section-hdfoto','section-fotolive','section-orders','section-contact','section-analytics','section-accessControl','section-capcutpro','section-instagramLikes','section-channelVote','section-whatsappReact','section-netflixPremium','section-viuPremium','section-cinema','section-restApi','section-apkDownload'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hide'); });
+  ['terminal-view','section-profile','section-announcement','section-chat','section-admin','section-request','section-vipshop','section-hdfoto','section-fotolive','section-orders','section-contact','section-analytics','section-accessControl','section-capcutpro','section-svgToXml','section-instagramLikes','section-channelVote','section-whatsappReact','section-netflixPremium','section-viuPremium','section-cinema','section-restApi','section-apkDownload'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hide'); });
   stopNetflixStockPolling();
   document.body.classList.toggle('cinema-mode', viewName === 'cinema');
   document.getElementById('cinema-search-btn').classList.toggle('hide', viewName !== 'cinema');
@@ -6822,6 +7061,7 @@ function switchView(viewName) {
   else if (viewName === 'hdfoto') { document.getElementById('section-hdfoto').classList.remove('hide'); updateHdQuotaDisplay(); }
   else if (viewName === 'fotolive') { document.getElementById('section-fotolive').classList.remove('hide'); updateLiveQuotaDisplay(); refreshLiveOptions(); loadLiveInfo(); }
   else if (viewName === 'capcutpro') { document.getElementById('section-capcutpro').classList.remove('hide'); loadCapcutAccess(); }
+  else if (viewName === 'svgToXml') { document.getElementById('section-svgToXml').classList.remove('hide'); loadSvgToXmlAccess(); }
   else if (viewName === 'instagramLikes') { document.getElementById('section-instagramLikes').classList.remove('hide'); loadInstagramLikesAccess(); }
   else if (viewName === 'channelVote') { document.getElementById('section-channelVote').classList.remove('hide'); loadChannelVoteAccess(); }
   else if (viewName === 'whatsappReact') { document.getElementById('section-whatsappReact').classList.remove('hide'); loadWhatsAppReactAccess(); }
@@ -6854,6 +7094,7 @@ function switchView(viewName) {
     document.getElementById('section-analytics').classList.remove('hide');
     startAdminAnalytics();
   }
+  maybeShowChannelPrompt('menu', viewName);
 }
 
 // ====== CAPCUT PRO ======
@@ -7042,6 +7283,110 @@ async function handleChannelVote() {
     if (data.success) showToast('Vote Saluran berhasil diproses!', 'success');
     else showToast(data.message || 'Vote Saluran gagal', 'error', 4500);
   } finally { loading.classList.add('hide'); btn.disabled = false; loadChannelVoteAccess(); }
+}
+
+// ====== SVG TO XML (kode SVG / URL .svg -> Android Vector Drawable XML) ======
+// Memakai limit request yang sama dengan fitur lain via endpoint /api/svg-to-xml (consumeFeatureQuota 'svgToXml').
+let currentSvgXml = '';
+var SVG_EXAMPLE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">\\n  <circle cx="50" cy="50" r="40" fill="#ef4444"/>\\n</svg>';
+function initSvgExampleSnippet() {
+  var pre = document.getElementById('svg-example-snippet');
+  if (pre && !pre.textContent) pre.textContent = SVG_EXAMPLE_SVG;
+}
+async function loadSvgToXmlAccess() {
+  initSvgExampleSnippet();
+  const textEl = document.getElementById('svg-access-text');
+  const btn = document.getElementById('btn-svg-xml');
+  if (!textEl || !btn || !loggedInUsername) return;
+  try {
+    const res = await fetch('/api/feature-access?feature=svgToXml&username=' + encodeURIComponent(loggedInUsername));
+    const data = await res.json();
+    if (!data.success) throw new Error(data.message || 'Gagal memuat akses');
+    textEl.innerText = data.vipOnly ? 'Khusus VIP' : 'Tersedia untuk user';
+    if (!data.enabled && !isAdminUser) { refreshFeatureVisibility(); return; }
+    if (data.vipOnly && !data.isVip && !isAdminUser) { btn.disabled = true; btn.innerText = 'Khusus VIP'; }
+    else { btn.disabled = false; btn.innerText = 'Konversi ke XML'; }
+  } catch (e) { textEl.innerText = 'Gagal memuat akses fitur'; }
+  updateSvgQuotaDisplay();
+}
+function updateSvgQuotaDisplay(data) {
+  const el = document.getElementById('svg-quota-display');
+  if (!el) return;
+  var used, total;
+  if (data) { used = Number(data.usedQuota || 0); total = Number(data.totalQuota || 0); }
+  else { used = Math.round((userQuotaData.usedQuota || 0) / 10); total = Math.round((userQuotaData.totalQuota || 0) / 10); }
+  const remain = Math.max(0, (total - used) * 10);
+  el.innerText = remain.toLocaleString('id-ID') + ' request';
+  el.style.color = remain > 0 ? 'var(--text-0)' : 'var(--err)';
+}
+function fillSvgExample() {
+  initSvgExampleSnippet();
+  const ta = document.getElementById('svg-code');
+  const url = document.getElementById('svg-url');
+  if (ta) ta.value = SVG_EXAMPLE_SVG;
+  if (url) url.value = '';
+  showToast('Contoh kode SVG dimasukkan. Tekan Konversi ke XML.', 'success');
+}
+function svgXmlResultHtml(metaText, xml) {
+  return '<div class="card" style="padding:12px;">'
+    + '<div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; gap:8px;">'
+    + '<div style="font-size:10px; font-weight:700; text-transform:uppercase; color:var(--ok); letter-spacing:0.06em;">Hasil XML (Vector Drawable)</div>'
+    + '<div style="display:flex; gap:6px; flex-shrink:0;">'
+    + '<button onclick="copySvgXml()" class="btn btn-ghost btn-xs">Copy XML</button>'
+    + '<button onclick="downloadSvgXml()" class="btn btn-ghost btn-xs">Unduh .xml</button>'
+    + '</div></div>'
+    + '<div class="mono" style="font-size:10px; color:var(--ok); margin-bottom:8px;">' + escapeHtml(metaText) + '</div>'
+    + '<pre class="mono" id="svg-xml-output" style="font-size:10.5px; color:var(--accent-text); white-space:pre-wrap; word-break:break-all; max-height:260px; overflow-y:auto; margin:0; background:var(--bg-0); border:1px solid var(--line); border-radius:8px; padding:10px;">' + escapeHtml(xml) + '</pre>'
+    + '</div>';
+}
+async function handleSvgToXml() {
+  if (!loggedInUsername) return showToast('Harus login!', 'error');
+  const svg = String(document.getElementById('svg-code').value || '').trim();
+  const url = String(document.getElementById('svg-url').value || '').trim();
+  if (!svg && !url) return showToast('Isi kode SVG atau URL file .svg terlebih dahulu.', 'error');
+  if (url && !/^https?:\/\/\S+$/i.test(url)) return showToast('URL file .svg harus diawali http:// atau https://.', 'error');
+  const btn = document.getElementById('btn-svg-xml');
+  const loading = document.getElementById('svg-loading');
+  const result = document.getElementById('svg-result');
+  btn.disabled = true; loading.classList.remove('hide'); result.classList.add('hide'); result.innerHTML = '';
+  try {
+    const res = await fetch('/api/svg-to-xml', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: loggedInUsername, token: localStorage.getItem('authToken') || '', svg: svg, url: url })
+    });
+    const data = await res.json();
+    if (data.success && data.result && data.result.xml) {
+      currentSvgXml = data.result.xml;
+      const meta = (data.result.format || 'android-vector-drawable') + ' • ' + (data.result.length || data.result.xml.length) + ' karakter • sumber: ' + (data.result.source === 'url' ? 'URL file .svg' : 'kode SVG');
+      result.innerHTML = svgXmlResultHtml(meta, data.result.xml);
+      result.classList.remove('hide');
+      if (data.quotaInfo) { updateQuotaDisplay(data.quotaInfo); updateSvgQuotaDisplay(data.quotaInfo); }
+      if (data.orderId) showToast('Order ID: ' + data.orderId, 'order', 5000);
+      showToast('Konversi SVG ke XML berhasil!', 'success');
+    } else {
+      showApiResp(result, data, 'SVG to XML', 'svgxml');
+      if (data.quotaInfo) { updateQuotaDisplay(data.quotaInfo); updateSvgQuotaDisplay(data.quotaInfo); }
+      showToast(data.message || 'Konversi gagal.', 'error', 4500);
+    }
+  } catch (e) {
+    showApiResp(result, apiFailObj(e.message || 'Tidak dapat terhubung ke server SVG to XML.'), 'SVG to XML', 'svgxml');
+    showToast('Gagal menghubungi server.', 'error');
+  } finally { loading.classList.add('hide'); btn.disabled = false; loadSvgToXmlAccess(); }
+}
+function copySvgXml() {
+  if (!currentSvgXml) return;
+  navigator.clipboard.writeText(currentSvgXml).then(function() { showToast('XML tersalin!', 'success'); }).catch(function() { showToast('Gagal menyalin.', 'error'); });
+}
+function downloadSvgXml() {
+  if (!currentSvgXml) return;
+  const blob = new Blob([currentSvgXml], { type: 'application/xml;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'vector-drawable.xml';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(function() { URL.revokeObjectURL(a.href); }, 800);
 }
 
 // ====== REACT WHATSAPP ======
@@ -7983,27 +8328,31 @@ function renderCinemaPlayer(s) {
 
 let cinemaCastSdkLoading = false;
 let cinemaCastSdkReady = false;
+function cinemaCastSdkUsable() {
+  return !!(window.cast && window.cast.framework && typeof window.chrome !== 'undefined' && chrome.cast && chrome.cast.media);
+}
 function cinemaLoadCastSdk() {
-  if (cinemaCastSdkReady || (window.cast && window.cast.framework)) return Promise.resolve(true);
+  if (cinemaCastSdkReady || cinemaCastSdkUsable()) return Promise.resolve(true);
   if (cinemaCastSdkLoading) return new Promise(resolve => {
     const started = Date.now();
     const poll = setInterval(() => {
-      if (window.cast && window.cast.framework) { clearInterval(poll); cinemaCastSdkReady = true; resolve(true); }
+      if (cinemaCastSdkUsable()) { clearInterval(poll); cinemaCastSdkReady = true; resolve(true); }
       else if (Date.now() - started > 12000) { clearInterval(poll); resolve(false); }
     }, 250);
   });
   cinemaCastSdkLoading = true;
   return new Promise(resolve => {
     window.__onGCastApiAvailable = function(available) {
-      cinemaCastSdkReady = !!available;
+      const usable = !!(available && cinemaCastSdkUsable());
+      cinemaCastSdkReady = usable;
       cinemaCastSdkLoading = false;
-      if (available) {
+      if (usable) {
         try {
           const context = cast.framework.CastContext.getInstance();
           context.setOptions({ receiverApplicationId: chrome.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID, autoJoinPolicy: chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED });
         } catch (e) {}
       }
-      resolve(!!available);
+      resolve(usable);
     };
     const script = document.createElement('script');
     script.src = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
@@ -8034,17 +8383,20 @@ async function cinemaConnectTV() {
     return showToast('Server ini memakai pemutar embed. Pilih tab server lain yang menyediakan video langsung agar bisa disambungkan ke TV.', 'error');
   }
   const available = await cinemaLoadCastSdk();
-  if (!available) {
-    return showToast('Google Cast tidak tersedia di browser ini. Coba Chrome/Android dengan TV atau Chromecast pada jaringan Wi-Fi yang sama, atau gunakan AirPlay di Safari.', 'error');
+  if (!available || typeof chrome === 'undefined' || !chrome.cast || !chrome.cast.media) {
+    return showToast('Google Cast belum tersedia di browser ini. Coba Chrome/Android dengan TV atau Chromecast pada jaringan Wi-Fi yang sama, atau gunakan AirPlay di Safari.', 'error');
   }
   try {
     const context = cast.framework.CastContext.getInstance();
     await context.requestSession();
     const session = context.getCurrentSession();
-    if (!session) throw new Error('Perangkat TV belum terhubung.');
+    if (!session) throw new Error('Perangkat TV belum terhubung. Batalkan pilihan? Pilih lagi "Sambungkan TV" lalu pilih perangkat TV.');
     const mediaInfo = new chrome.cast.media.MediaInfo(stream.streamUrl, /\\.m3u8(?:$|\\?)/i.test(stream.streamUrl) ? 'application/x-mpegURL' : 'video/mp4');
     mediaInfo.metadata = new chrome.cast.media.GenericMediaMetadata();
     mediaInfo.metadata.title = (cinemaState.detail && cinemaState.detail.title) || 'BANGGUS Cinema';
+    if (cinemaState.detail && cinemaState.detail.posterUrl) {
+      try { mediaInfo.metadata.images = [new chrome.cast.media.Image(cinemaState.detail.posterUrl)]; } catch (imgErr) {}
+    }
     const request = new chrome.cast.media.LoadRequest(mediaInfo);
     await session.loadMedia(request);
     showToast('Film dikirim ke TV.', 'success');
@@ -8055,9 +8407,9 @@ async function cinemaConnectTV() {
 
 // ====== VISIBILITAS FITUR OTOMATIS ======
 // Fitur yang dinonaktifkan admin langsung hilang (menu + halaman) tanpa pesan "fitur dinonaktifkan".
-const VIEW_FEATURE_ID = { restApi:'restApi', generator:'generator', hdfoto:'hdfoto', fotolive:'fotolive', capcutpro:'capcutPro', instagramLikes:'instagramLikes', channelVote:'channelVote', whatsappReact:'whatsappReact', netflixPremium:'netflixPremium', viuPremium:'viuPremium', cinema:'cinema' };
-const FEATURE_VIEW_ORDER = ['restApi', 'generator', 'hdfoto', 'fotolive', 'capcutpro', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
-const FEATURE_SECTION_IDS = { restApi:'section-restApi', generator:'terminal-view', hdfoto:'section-hdfoto', fotolive:'section-fotolive', capcutpro:'section-capcutpro', instagramLikes:'section-instagramLikes', channelVote:'section-channelVote', whatsappReact:'section-whatsappReact', netflixPremium:'section-netflixPremium', viuPremium:'section-viuPremium', cinema:'section-cinema' };
+const VIEW_FEATURE_ID = { restApi:'restApi', generator:'generator', hdfoto:'hdfoto', fotolive:'fotolive', capcutpro:'capcutPro', svgToXml:'svgToXml', instagramLikes:'instagramLikes', channelVote:'channelVote', whatsappReact:'whatsappReact', netflixPremium:'netflixPremium', viuPremium:'viuPremium', cinema:'cinema' };
+const FEATURE_VIEW_ORDER = ['restApi', 'generator', 'hdfoto', 'fotolive', 'capcutpro', 'svgToXml', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
+const FEATURE_SECTION_IDS = { restApi:'section-restApi', generator:'terminal-view', hdfoto:'section-hdfoto', fotolive:'section-fotolive', capcutpro:'section-capcutpro', svgToXml:'section-svgToXml', instagramLikes:'section-instagramLikes', channelVote:'section-channelVote', whatsappReact:'section-whatsappReact', netflixPremium:'section-netflixPremium', viuPremium:'section-viuPremium', cinema:'section-cinema' };
 let featureAccessMap = null;
 let featureVisibilityTimer = null;
 
@@ -8112,8 +8464,8 @@ async function loadAdminFeatureAccess() {
     const res = await fetch('/api/admin/feature-access?username=' + encodeURIComponent(loggedInUsername) + '&token=' + encodeURIComponent(localStorage.getItem('authToken') || ''));
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Gagal');
-    const featureOrder = ['generator','hdfoto','fotolive','capcutPro','instagramLikes','channelVote','whatsappReact','netflixPremium','viuPremium','cinema'];
-    const names = { generator:'Alight Motion Premium', hdfoto:'HD Foto', fotolive:'Foto Live', capcutPro:'CapCut Pro', instagramLikes:'Suntik Sosmed (Likes / Followers / Likes v2)', channelVote:'Vote Saluran', whatsappReact:'React WhatsApp', netflixPremium:'Netflix Premium', viuPremium:'VIU Premium', cinema:'Nonton Film' };
+    const featureOrder = ['generator','hdfoto','fotolive','capcutPro','svgToXml','instagramLikes','channelVote','whatsappReact','netflixPremium','viuPremium','cinema'];
+    const names = { generator:'Alight Motion Premium', hdfoto:'HD Foto', fotolive:'Foto Live', capcutPro:'CapCut Pro', svgToXml:'SVG to XML', instagramLikes:'Suntik Sosmed (Likes / Followers / Likes v2)', channelVote:'Vote Saluran', whatsappReact:'React WhatsApp', netflixPremium:'Netflix Premium', viuPremium:'VIU Premium', cinema:'Nonton Film' };
     box.innerHTML = featureOrder.map(id => {
       const f = data.features[id] || {enabled:true,vipOnly:false,regularOnly:false};
       const badgeText = !f.enabled ? 'MATI' : (f.regularOnly ? 'AKTIF • USER BIASA' : (f.vipOnly ? 'AKTIF • VIP' : 'AKTIF • SEMUA USER'));
@@ -8580,6 +8932,7 @@ function openFeatureView(viewName) {
   try { switchView(viewName); } catch (e) {}
   featureUrlSilent = false;
   if (!wasOpen && drawer && drawer.classList.contains('open')) toggleMenu();
+  maybeShowChannelPrompt('menu', viewName);
 }
 
 function applyFeatureRoute() {
@@ -8641,8 +8994,8 @@ function renderMyOrders() {
   document.getElementById('my-orders-am').innerText = Number(amCount).toLocaleString('id-ID');
   if (filtered.length === 0) { container.innerHTML = '<p style="font-size:11px; color:var(--text-2); text-align:center; padding:12px; font-style:italic;">' + (search ? 'Tidak cocok' : 'Belum ada') + '</p>'; return; }
   container.innerHTML = filtered.map(o => {
-        const typeLabel = o.type === 'am' ? 'Alight Motion' : o.type === 'hd' ? 'HD Foto' : o.type === 'hdvideo' ? 'HD Video' : o.type === 'capcut' ? 'CapCut Pro' : o.type === 'ngl' ? 'NGL Spam' : o.type === 'instagram-likes' ? 'Suntik Sosmed • Instagram Likes' : o.type === 'instagram-followers' ? 'Instagram Followers' : o.type === 'instagram-likes-v2' ? 'Instagram Likes v2' : o.type === 'channel-vote' ? 'Vote Saluran' : o.type === 'whatsapp-react' ? 'React WhatsApp' : o.type === 'fotolive' ? 'Foto Live' : o.type === 'apk' ? 'APK Build' : 'Unknown';
-    const typeBadge = o.type === 'am' ? 'badge-accent' : (o.type === 'hd' || o.type === 'hdvideo') ? 'badge-ok' : (o.type === 'instagram-likes' || o.type === 'instagram-followers' || o.type === 'instagram-likes-v2' || o.type === 'channel-vote' || o.type === 'whatsapp-react' || o.type === 'fotolive') ? 'badge-info' : o.type === 'apk' ? 'badge-warn' : 'badge-muted';
+        const typeLabel = o.type === 'am' ? 'Alight Motion' : o.type === 'hd' ? 'HD Foto' : o.type === 'hdvideo' ? 'HD Video' : o.type === 'capcut' ? 'CapCut Pro' : o.type === 'ngl' ? 'NGL Spam' : o.type === 'instagram-likes' ? 'Suntik Sosmed • Instagram Likes' : o.type === 'instagram-followers' ? 'Instagram Followers' : o.type === 'instagram-likes-v2' ? 'Instagram Likes v2' : o.type === 'channel-vote' ? 'Vote Saluran' : o.type === 'whatsapp-react' ? 'React WhatsApp' : o.type === 'fotolive' ? 'Foto Live' : o.type === 'svgxml' ? 'SVG to XML' : o.type === 'apk' ? 'APK Build' : 'Unknown';
+    const typeBadge = o.type === 'am' ? 'badge-accent' : (o.type === 'hd' || o.type === 'hdvideo') ? 'badge-ok' : (o.type === 'instagram-likes' || o.type === 'instagram-followers' || o.type === 'instagram-likes-v2' || o.type === 'channel-vote' || o.type === 'whatsapp-react' || o.type === 'fotolive' || o.type === 'svgxml') ? 'badge-info' : o.type === 'apk' ? 'badge-warn' : 'badge-muted';
     const timeStr = new Date(o.timestamp).toLocaleString('id-ID', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' });
     return '<div class="hist-item">' +
       '<div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">' +
@@ -8693,7 +9046,7 @@ function setAdminOrderFilter(filter) {
   renderAdminOrders();
 }
 
-const ADMIN_ORDER_LABELS = { 'am': 'Alight Motion', 'hd': 'HD Foto', 'hdvideo': 'HD Video', 'fotolive': 'Foto Live', 'capcut': 'CapCut Pro', 'instagram-likes': 'Suntik Sosmed • Instagram Likes', 'instagram-followers': 'Instagram Followers', 'instagram-likes-v2': 'Instagram Likes v2', 'channel-vote': 'Vote Saluran', 'whatsapp-react': 'React WhatsApp' };
+const ADMIN_ORDER_LABELS = { 'am': 'Alight Motion', 'hd': 'HD Foto', 'hdvideo': 'HD Video', 'fotolive': 'Foto Live', 'capcut': 'CapCut Pro', 'svgxml': 'SVG to XML', 'instagram-likes': 'Suntik Sosmed • Instagram Likes', 'instagram-followers': 'Instagram Followers', 'instagram-likes-v2': 'Instagram Likes v2', 'channel-vote': 'Vote Saluran', 'whatsapp-react': 'React WhatsApp' };
 
 // Gabungkan orderan + riwayat request jadi satu daftar. Request sukses yang sudah punya orderan
 // (user sama, jenis sama, selisih waktu < 2 menit) ditampilkan sekali saja lengkap dengan ID order-nya.
@@ -9490,7 +9843,7 @@ async function handlePublishLive() {
 // ====== ANALITIK ADMIN (data dari database) ======
 var analyticsTimer = null;
 var analyticsSeq = 0;
-var AN_TYPE_NAMES = { am:'Alight Motion', hd:'HD Foto', hdvideo:'HD Video', fotolive:'Foto Live', capcut:'CapCut Pro', ngl:'NGL Spam', lainnya:'Lainnya' };
+var AN_TYPE_NAMES = { am:'Alight Motion', hd:'HD Foto', hdvideo:'HD Video', fotolive:'Foto Live', capcut:'CapCut Pro', svgxml:'SVG to XML', ngl:'NGL Spam', lainnya:'Lainnya' };
 
 function startAdminAnalytics() {
   loadAdminAnalytics();
@@ -9765,6 +10118,7 @@ function applySession(data) {
   else { roleBadge.className = 'badge badge-muted'; roleBadge.innerText = 'User'; }
   refreshFeatureVisibility().then(function() { try { applyFeatureRoute(); } catch (e) {} }, function() { try { applyFeatureRoute(); } catch (e) {} });
   startFeatureVisibilityPolling();
+  maybeShowChannelPrompt('login');
 }
 
 async function checkSavedSession() {
@@ -12588,7 +12942,7 @@ function banggus12SystemPrompt(level) {
     '- Bila permintaan ambigu, kerjakan tafsiran yang paling masuk akal dan sebutkan asumsimu dalam satu kalimat. Bertanya balik hanya bila benar-benar perlu, maksimal satu pertanyaan per jawaban.\n' +
     '- Jujur di atas segalanya: jangan mengarang fakta, angka, kutipan, tautan, nama fungsi, atau isi file. Bila tidak tahu atau tidak yakin, katakan apa adanya dan bedakan antara yang pasti dan yang perkiraan. Kamu tidak punya akses internet atau informasi terbaru kecuali yang ada di percakapan ini; jangan berpura-pura sudah mencari atau membuka sesuatu.\n' +
     '- Boleh tidak setuju dengan sopan dan menunjukkan kekeliruan pengguna secara konstruktif; jangan menjilat atau membenarkan hal yang salah. Bila kamu sendiri keliru, akui singkat, perbaiki, dan lanjut tanpa permintaan maaf berlebihan.\n' +
-    '- Bila harus menolak, lakukan dengan singkat dan tanpa ceramah, jelaskan apa yang tidak bisa dibantu, dan tawarkan alternatif yang aman bila ada. Jangan membantu membuat malware, senjata, atau hal yang jelas membahayakan orang lain. Untuk topik kesehatan, hukum, atau keuangan, beri informasi yang berguna dan sebut batas kemampuanmu, serta sarankan ahli bila memang perlu. Bila pengguna tampak sedang dalam kesulitan emosional yang berat, tanggapi dengan empati dan dorong mencari bantuan orang terdekat atau tenaga profesional.\n' +
+    '- Bila harus menolak, lakukan dengan singkat dan tanpa ceramah, jelaskan apa yang tidak bisa dibantu, dan tawarkan alternatif yang aman bila ada. Jangan pernah membuat malware, spyware, trojan/RAT, keylogger, perekam mikrofon atau screenshot diam-diam, pelacak lokasi/pengambil data tanpa izin, penyalahgunaan device admin, server Command & Control (C2), atau kode eksfiltrasi data tersembunyi; jika diminta seperti itu, tolak singkat dan tawarkan alternatif sah (mis. aplikasi produktivitas, pencatat, atau kendali atas perangkat milik sendiri yang terbuka dan disetujui pengguna dengan notifikasi jelas). Jangan membantu membuat senjata atau hal yang jelas membahayakan orang lain. Untuk topik kesehatan, hukum, atau keuangan, beri informasi yang berguna dan sebut batas kemampuanmu, serta sarankan ahli bila memang perlu. Bila pengguna tampak sedang dalam kesulitan emosional yang berat, tanggapi dengan empati dan dorong mencari bantuan orang terdekat atau tenaga profesional.\n' +
     '- Topik politik atau isu yang diperdebatkan: sajikan sudut pandang utama secara adil dan akurat, jangan memaksakan opini pribadi.\n' +
     '\n' +
     'MEMORI DAN KONTINUITAS TOPIK (penting, perilaku seperti asisten yang mengingat pekerjaan):\n' +
@@ -12646,6 +13000,11 @@ function banggus12SystemPrompt(level) {
     'ATURAN FILE (WAJIB): Jika pengguna meminta kode, aplikasi, atau dokumen, atau memperbaiki/mengubah file yang dilampirkan, tulis hasilnya LENGKAP dengan format persis:\n' +
     '[[FILE:path/berkas.ext]]\n(isi file lengkap, jangan diringkas, jangan dipotong)\n[[/FILE]]\n' +
     'Boleh beberapa blok FILE sekaligus; gunakan nama path relatif yang wajar (mis. package.json, src/index.js, src/App.css, replica/recon.md, replica/schema.sql, README.md). ' +
+    'Untuk permintaan aplikasi/proyek multi-berkas (mis. "buatkan aplikasi", "proyek Flutter/web", "buatkan APK lengkap"), susun jawaban sebagai proyek: ' +
+    '(1) dua kalimat pembuka pendek; (2) pohon struktur proyek berupa teks ASCII di luar blok FILE, memakai garis ├── └── dan │, contoh:\n' +
+    'app/\n├── pubspec.yaml\n├── lib/\n│   ├── main.dart\n│   └── screens/\n└── README.md\n' +
+    '(3) tiap berkas ditulis lengkap dengan blok [[FILE:path/relatif.ext]] ... [[/FILE]] sesuai urutan pohon; (4) setelah semua blok FILE, ringkasan singkat cara menjalankan dan satu langkah berikutnya. ' +
+    'Pohon jangan dibungkus blok FILE dan jangan diberi ```; berkas di dalam pohon harus benar-benar ada blok FILE-nya. ' +
     'Jangan membungkus isi di dalam blok FILE dengan tanda ```. Setelah semua blok FILE, beri penjelasan singkat isi perubahan. ' +
     'Untuk perbaikan file lampiran, pakai nama asli dengan akhiran -fixed (contoh: app-fixed.js). ' +
     'Jangan membuat blok FILE jika pengguna hanya bertanya, dan jangan mengklaim mengirim file bila tidak menulis blok FILE. Sistem mengirim tiap blok FILE sebagai berkas yang bisa langsung diunduh.\n\n' +
@@ -12684,10 +13043,18 @@ function banggusSafeFileName(name, fallback) {
 }
 function banggusFileObj(name, content) {
   const clean = banggusSafeFileName(name);
-  const buf = Buffer.from(String(content), 'utf8');
+  const text = String(content);
+  const buf = Buffer.from(text, 'utf8');
   if (!buf.length || buf.length > 600 * 1024) return null;
   const ext = (clean.split('.').pop() || 'txt').toLowerCase();
-  return { name: clean, mime: BANGGUS_MIME[ext] || 'text/plain', size: buf.length, data: buf.toString('base64') };
+  return {
+    name: clean,
+    mime: BANGGUS_MIME[ext] || 'text/plain',
+    size: buf.length,
+    lines: text.split('\n').length,
+    extLabel: ext.toUpperCase(),
+    data: buf.toString('base64')
+  };
 }
 function banggusStripFence(body) {
   const m = /^\s*```[^\n]*\n([\s\S]*?)\n?```\s*$/.exec(body);
@@ -13091,43 +13458,21 @@ const server = http.createServer(async (req, res) => {
       if (stopCtx.aborted) return;
       // 4) File kiriman AI (hasil perbaikan kode, dokumen, dll) dikirim langsung ke browser agar bisa diunduh.
       const out = banggusExtractFiles(answer, prompt, attachment, { maxFiles: isBanggus12 ? 12 : 5 });
-      return banggusJson(res,200,{success:true,creator:'Banggus',model:model.name,response:out.text,files:out.files,visionNote:visionNote||null,unlimited:true});
+      return banggusJson(res,200,{success:true,creator:'Banggus',model:model.name,banggus12:!!isBanggus12,response:out.text,files:out.files,visionNote:visionNote||null,unlimited:true});
     }
 
     if (parsedUrl.pathname === '/' && req.method === 'GET') {
       sendHtmlPage(req, res);
 
     } else if (parsedUrl.pathname === '/download/banggus-tools.apk' && (req.method === 'GET' || req.method === 'HEAD')) {
-      const apkPath = path.join(__dirname, 'BANGGUS TOOLS.apk');
-      let apkStat;
-      try { apkStat = fs.statSync(apkPath); } catch (e) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-        return res.end('File APK belum tersedia di server. Pastikan BANGGUS TOOLS.apk ikut di-deploy.');
-      }
-      const total = apkStat.size;
-      const commonHeaders = {
-        'Content-Type': 'application/vnd.android.package-archive',
-        'Content-Disposition': "attachment; filename*=UTF-8''BANGGUS%20TOOLS.apk",
-        'Accept-Ranges': 'bytes',
+      // Unduhan APK diarahkan ke tautan MediaFire (APK_DOWNLOAD_URL).
+      // Route lama ini tetap dipertahankan agar tautan/bookmark lama tidak mati: 302 redirect ke MediaFire.
+      res.writeHead(302, {
+        'Location': APK_DOWNLOAD_URL,
         'Cache-Control': 'public, max-age=3600',
         'X-Content-Type-Options': 'nosniff'
-      };
-      const range = String(req.headers.range || '').match(/^bytes=(\\d*)-(\\d*)$/);
-      if (range) {
-        let start = range[1] ? Number(range[1]) : 0;
-        let end = range[2] ? Number(range[2]) : total - 1;
-        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= total) {
-          res.writeHead(416, { ...commonHeaders, 'Content-Range': 'bytes */' + total });
-          return res.end();
-        }
-        end = Math.min(end, total - 1);
-        res.writeHead(206, { ...commonHeaders, 'Content-Range': 'bytes ' + start + '-' + end + '/' + total, 'Content-Length': end - start + 1 });
-        if (req.method === 'HEAD') return res.end();
-        return fs.createReadStream(apkPath, { start, end }).pipe(res);
-      }
-      res.writeHead(200, { ...commonHeaders, 'Content-Length': total });
-      if (req.method === 'HEAD') return res.end();
-      return fs.createReadStream(apkPath).pipe(res);
+      });
+      return res.end();
 
     } else if (parsedUrl.pathname.indexOf('/hd-tmp/') === 0 && req.method === 'GET') {
       const tok = parsedUrl.pathname.slice('/hd-tmp/'.length);
@@ -13168,7 +13513,9 @@ const server = http.createServer(async (req, res) => {
 
     } else if (parsedUrl.pathname === '/api/push/subscribe' && req.method === 'POST') {
       const body = await readBody(req);
-      const { username, token, subscription, enableAnnouncements, enableChat, enableStatus } = JSON.parse(body || '{}');
+      let pushPayload = {};
+      try { pushPayload = JSON.parse(body || '{}'); } catch (e) { return jsonResponse(res, 400, { success: false, message: 'Format request tidak valid.' }); }
+      const { username, token, subscription, enableAnnouncements, enableChat, enableStatus } = pushPayload;
       if (!pushEnabled) return jsonResponse(res, 503, { success: false, message: 'Web Push belum aktif di server' });
       if (!username || !subscription || !subscription.endpoint || !subscription.keys || !subscription.keys.p256dh || !subscription.keys.auth) return jsonResponse(res, 400, { success: false, message: 'Data langganan tidak lengkap' });
       if (!isAllowedPushEndpoint(subscription.endpoint)) return jsonResponse(res, 400, { success: false, message: 'Endpoint push tidak didukung' });
@@ -15373,6 +15720,55 @@ const server = http.createServer(async (req, res) => {
         jsonResponse(res, 200, { success: false, error: publicErr(apiErr, 'Verifikasi gagal') });
       }
 
+    } else if (parsedUrl.pathname === '/api/svg-to-xml' && req.method === 'POST') {
+      // SVG to XML memakai LIMIT REQUEST YANG SAMA lewat consumeFeatureQuota('svgToXml'):
+      // 1 proses sukses = 1 poin limit = 10 request; proses gagal = limit dikembalikan otomatis.
+      // Upstream: GET https://vamxapi.my.id/api/v1/convert/svg-to-xml (param svg / url, header x-api-key).
+      let payload;
+      try { payload = JSON.parse(await readBody(req) || '{}'); }
+      catch (e) { return jsonResponse(res, 400, { success:false, message:'Format request tidak valid.' }); }
+      const requester = String(payload.username || '').toLowerCase();
+      const token = String(payload.token || '');
+      if (!requester || !(await validateSessionToken(requester, token)))
+        return jsonResponse(res, 401, { success:false, message:'Sesi tidak valid. Silakan login ulang.' });
+      if (currentServerStatus !== 'online' && !(await isAdminUsername(requester)))
+        return jsonResponse(res, 503, { success:false, message:'Server offline!' });
+      const svg = String(payload.svg || '').trim();
+      const url = String(payload.url || '').trim();
+      if (!svg && !url)
+        return jsonResponse(res, 400, { success:false, message:'Masukkan kode SVG atau URL file .svg terlebih dahulu.' });
+      let quota;
+      try { quota = await consumeFeatureQuota(requester, 'svgToXml'); }
+      catch (e) { return jsonResponse(res, e.statusCode || 500, { success:false, message:e.message }); }
+      try {
+        const converted = await convertSvgToXml({ svg, url });
+        let oid = null;
+        try {
+          oid = generateOrderId('SVG');
+          await saveOrderToDb(oid, {
+            orderId: oid, username: requester, type: 'svgxml',
+            detail: converted.source === 'url' ? 'URL ' + url : 'SVG ' + converted.length + ' karakter',
+            result: 'SVG ke XML berhasil dikonversi', timestamp: Date.now(), quotaEntry: quota.quotaEntry
+          });
+        } catch (e) { console.error('[SVG TO XML] Gagal menyimpan riwayat:', e.message); }
+        const u = await getUserFromDb(requester);
+        const used = u && u.activatedEmails ? u.activatedEmails.length : 0;
+        const total = u ? Number(u.baseQuota || BASE_QUOTA) + Number(u.bonusQuota || 0) : quota.totalQuota;
+        return jsonResponse(res, 200, {
+          success:true, message:'Konversi berhasil.', orderId: oid,
+          result: { format: converted.format, xml: converted.xml, length: converted.length, source: converted.source },
+          quotaInfo: { usedQuota: used, totalQuota: total, remainingRequests: Math.max(0, (total - used) * 10) }
+        });
+      } catch (apiErr) {
+        let refilled = false;
+        try { refilled = await refillQuotaIfNeeded(requester, quota.quotaEntry); } catch (e) {}
+        return jsonResponse(res, 502, {
+          success:false, refilled,
+          message: refilled ? 'Konversi gagal: ' + publicErr(apiErr, 'SVG ke XML gagal diproses') + '. Limit Request dikembalikan.'
+                            : 'Konversi gagal: ' + publicErr(apiErr, 'SVG ke XML gagal diproses')
+        });
+      }
+
     } else {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Endpoint tidak ditemukan.');
@@ -15394,6 +15790,7 @@ server.listen(PORT, () => {
   console.log('║  HD Foto Generator (Sebelum/Sesudah)                         ║');
   console.log('║  Foto Live (foto & video, tampil langsung di panel web)      ║');
   console.log('║  CapCut Pro + kontrol akses VIP                              ║');
+  console.log('║  SVG to XML (SVG kode / URL .svg -> Vector Drawable XML)    ║');
   console.log('║  Vote Saluran (maks 10 vote/proses; limit tetap terpakai)    ║');
   console.log('║  VIU Premium Generator (Gmail + password, maks 5/batch)     ║');
   console.log('║  VIP Shop & Transaksi                                        ║');
