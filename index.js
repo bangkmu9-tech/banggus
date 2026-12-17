@@ -5177,6 +5177,8 @@ const htmlTemplate = `<!DOCTYPE html>
   @keyframes bgsFade { to { opacity:1; } }
   @keyframes bgsLoad { to { transform:scaleX(1); } }
   @media (prefers-reduced-motion: reduce) { #bgs-splash *, #bgs-splash { animation-duration:.01s !important; animation-delay:0s !important; } }
+  .nav-link.vip-locked { opacity:.45; cursor:not-allowed; }
+  .nav-link.vip-locked::after { content:'KHUSUS VIP'; margin-left:6px; font-size:9px; font-weight:700; }
   /* ===== Modal rekomendasi gabung saluran WhatsApp ===== */
   #ch-prompt-overlay{position:fixed;inset:0;z-index:2147483100;background:rgba(8,10,14,.68);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:18px;}
   #ch-prompt-overlay.hide{display:none;}
@@ -5213,6 +5215,7 @@ const htmlTemplate = `<!DOCTYPE html>
   function close(){
     if(done) return; done=true;
     s.classList.add('out'); document.documentElement.style.overflow='';
+    setTimeout(function(){ window.bgsSplashSelesai=true; window.dispatchEvent(new Event('bgs:selesai')); },800);
     setTimeout(function(){ if(s.parentNode) s.parentNode.removeChild(s); },800);
   }
   s.addEventListener('click',close);
@@ -7170,6 +7173,10 @@ function maybeShowChannelPrompt(kind, viewName) {
   if (kind === 'menu' && CHANNEL_PROMPT_FEATURE_VIEWS.indexOf(viewName) === -1) return;
   const ov = channelPromptOverlay();
   if (!ov || !ov.classList.contains('hide')) return; // hindari dobel tumpuk di satu muat halaman
+  if (document.getElementById('bgs-splash') && !window.bgsSplashSelesai) {
+    window.addEventListener('bgs:selesai', () => maybeShowChannelPrompt(kind, viewName), { once: true });
+    return;
+  }
   ov.classList.remove('hide');
 }
 function joinChannelPrompt() {
@@ -7242,6 +7249,10 @@ function toggleMenu() {
 }
 
 function switchView(viewName) {
+  if (isFeatureVipLocked(VIEW_FEATURE_ID[viewName])) {
+    showToast('Fitur ini khusus user VIP.', 'error');
+    viewName = getFallbackView();
+  }
   if (isFeatureHidden(VIEW_FEATURE_ID[viewName])) viewName = getFallbackView();
   currentView = viewName;
   featureUrlSync(viewName);
@@ -8505,6 +8516,16 @@ const VIEW_FEATURE_ID = { restApi:'restApi', generator:'generator', hdfoto:'hdfo
 const FEATURE_VIEW_ORDER = ['restApi', 'generator', 'hdfoto', 'fotolive', 'capcutpro', 'svgToXml', 'imgToXml', 'instagramLikes', 'channelVote', 'whatsappReact', 'netflixPremium', 'viuPremium', 'cinema'];
 const FEATURE_SECTION_IDS = { restApi:'section-restApi', generator:'terminal-view', hdfoto:'section-hdfoto', fotolive:'section-fotolive', capcutpro:'section-capcutpro', svgToXml:'section-svgToXml', imgToXml:'section-imgToXml', instagramLikes:'section-instagramLikes', channelVote:'section-channelVote', whatsappReact:'section-whatsappReact', netflixPremium:'section-netflixPremium', viuPremium:'section-viuPremium', cinema:'section-cinema' };
 let featureAccessMap = null;
+const nativeFetch = window.fetch.bind(window);
+window.fetch = function(input, init) {
+  if (isAdminUser && typeof input === 'string' && input.indexOf('/api/') === 0) {
+    const headers = new Headers((init && init.headers) || {});
+    headers.set('X-Admin-User', loggedInUsername || '');
+    headers.set('X-Admin-Token', localStorage.getItem('authToken') || '');
+    init = Object.assign({}, init, { headers: headers });
+  }
+  return nativeFetch(input, init);
+};
 let featureVisibilityTimer = null;
 
 function isFeatureHidden(featureId) {
@@ -8515,10 +8536,18 @@ function isFeatureHidden(featureId) {
   return !!(f && f.enabled === false);
 }
 
+let viewerIsVip = false;
+function isFeatureVipLocked(featureId) {
+  // Nonton Film dikecualikan: user biasa masih bisa membuka judul memakai limit request
+  if (!featureId || featureId === 'cinema' || isAdminUser || viewerIsVip || !featureAccessMap) return false;
+  var f = featureAccessMap[featureId];
+  return !!(f && f.vipOnly);
+}
+
 function getFallbackView() {
   for (var i = 0; i < FEATURE_VIEW_ORDER.length; i++) {
     var v = FEATURE_VIEW_ORDER[i];
-    if (!isFeatureHidden(VIEW_FEATURE_ID[v])) return v;
+    if (!isFeatureHidden(VIEW_FEATURE_ID[v]) && !isFeatureVipLocked(VIEW_FEATURE_ID[v])) return v;
   }
   return 'profile';
 }
@@ -8527,7 +8556,9 @@ function applyFeatureVisibility() {
   FEATURE_VIEW_ORDER.forEach(function(v) {
     var hidden = isFeatureHidden(VIEW_FEATURE_ID[v]);
     document.querySelectorAll('[data-nav="' + v + '"]').forEach(function(el) { el.style.display = hidden ? 'none' : ''; });
-    if (hidden) {
+    var locked = isFeatureVipLocked(VIEW_FEATURE_ID[v]);
+    document.querySelectorAll('[data-nav="' + v + '"]').forEach(function(el) { el.disabled = locked; el.classList.toggle('vip-locked', locked); });
+    if (hidden || locked) {
       var sec = document.getElementById(FEATURE_SECTION_IDS[v]);
       if (sec) sec.classList.add('hide');
       if (currentView === v) openFeatureView(getFallbackView());
@@ -8540,7 +8571,7 @@ async function refreshFeatureVisibility() {
   try {
     const res = await fetch('/api/feature-access?all=1&username=' + encodeURIComponent(loggedInUsername));
     const data = await res.json();
-    if (data && data.success && data.features) { featureAccessMap = data.features; applyFeatureVisibility(); }
+    if (data && data.success && data.features) { viewerIsVip = !!data.isVip; featureAccessMap = data.features; applyFeatureVisibility(); }
   } catch (e) {}
 }
 
@@ -13567,6 +13598,63 @@ async function runBanggussRestAction(action, params, owner) {
   throw Object.assign(new Error('Action tidak tersedia. Gunakan status, stats, send-link, atau verify-link.'), { statusCode: 404 });
 }
 
+// ====== RATE LIMIT ANTI SPAM (per IP, di memori server) ======
+const rateHits = new Map();
+const RATE_SKIP = new Set(['/api/online/heartbeat','/api/chat/poll','/api/chat/poll-close','/api/admin/upload-init','/api/admin/upload-chunk','/api/admin/upload-finalize']);
+// Aksi fitur: 1 kali per 30 detik
+const COOLDOWN_PATHS = new Set(['/api/magiclink','/api/verif','/api/redeem','/api/hd/upscale','/api/live/publish','/api/capcut-pro','/api/svgtoxml','/api/imgtoxml','/api/instagram','/api/instagram-likes','/api/channel-vote','/api/whatsapp-react','/api/netflix/generate','/api/viu/generate','/api/bangguss-rest/test','/api/cinema/unlock','/api/feature-request/submit']);
+async function checkRateLimit(req, pathname) {
+  const isRestApi = /^\/api\/(tools|alightmotion|netflixtolem|tempmail|unsclape)/i.test(pathname);
+  const isAction = isRestApi || (req.method === 'POST' && COOLDOWN_PATHS.has(pathname));
+  if (req.method === 'OPTIONS' || (req.method !== 'POST' && !isAction) || !pathname.startsWith('/api/') || RATE_SKIP.has(pathname) || /chunk|webhook|callback/i.test(pathname)) return 0;
+  const ip = String(req.headers['x-real-ip'] || getClientIp(req));
+  const now = Date.now();
+  const route = pathname.replace(/[^a-z0-9]/gi, '_');
+  const rules = [
+    ['all', 40, 60000],                                  // total 40 aksi per menit
+    isAction ? [route, 1, 30000]
+      : pathname === '/api/auth' ? [route, 8, 60000]
+      : [route, 6, 10000]
+  ];
+  // Ubah data hitungan; waitSec > 0 berarti masih harus menunggu
+  let waitSec = 0;
+  const apply = data => {
+    const next = {};
+    waitSec = 0;
+    for (const [key, list] of Object.entries(data || {})) {
+      const fresh = Object.values(list || {}).filter(t => now - t < 60000);
+      if (fresh.length) next[key] = fresh;
+    }
+    for (const [key, max, ms] of rules) {
+      const list = (next[key] || []).filter(t => now - t < ms);
+      if (list.length >= max) waitSec = Math.max(waitSec, Math.max(1, Math.ceil((ms - (now - list[0])) / 1000)));
+    }
+    if (waitSec) return;
+    rules.forEach(([key]) => { next[key] = (next[key] || []).concat(now); });
+    return next;
+  };
+  // Disimpan di Firebase (IP di-hash) agar tidak reset dan sama di semua instance
+  const id = crypto.createHash('sha256').update(ip).digest('hex').slice(0, 32);
+  try {
+    await runTransaction(ref(db, 'rateLimits/' + id), apply);
+  } catch (e) {
+    console.error('[RATE] Firebase gagal, pakai memori:', e.message);
+    if (rateHits.size > 5000) rateHits.clear();
+    const next = apply(rateHits.get(id));
+    if (next) rateHits.set(id, next);
+  }
+  return waitSec;
+}
+async function isAdminRequest(req) {
+  const name = String(req.headers['x-admin-user'] || '').toLowerCase();
+  if (!/^[^.#$\[\]\/]+$/.test(name)) return false;
+  try {
+    if (!(await validateSessionToken(name, String(req.headers['x-admin-token'] || '')))) return false;
+    const user = await getUserFromDb(name);
+    return !!(user && user.isAdmin);
+  } catch (e) { return false; }
+}
+
 const server = http.createServer(async (req, res) => {
   let parsedUrl;
   let currentServerStatus = 'online';
@@ -13575,6 +13663,12 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     res.writeHead(400, { 'Content-Type': 'text/plain' });
     return res.end('Bad request.');
+  }
+  const waitSec = await checkRateLimit(req, parsedUrl.pathname);
+  if (waitSec && !(await isAdminRequest(req))) {
+    res.setHeader('Retry-After', String(waitSec));
+    const msg = 'Terlalu cepat. Coba lagi dalam ' + waitSec + ' detik.';
+    return jsonResponse(res, 429, { success: false, status: false, message: msg, error: msg });
   }
   selfHostCtx.enterWith(selfPublicBase(req));
   trackUserRequest(req, res, parsedUrl);
@@ -14105,7 +14199,9 @@ const server = http.createServer(async (req, res) => {
       const allAccess = await getFeatureAccessFromDb();
       const visible = {};
       ADMIN_CONTROLLABLE_FEATURES.forEach(id => { visible[id] = { enabled: !!allAccess[id].enabled, vipOnly: !!allAccess[id].vipOnly, regularOnly: !!allAccess[id].regularOnly }; });
-      jsonResponse(res, 200, { success:true, features: visible });
+      const viewer = String(parsedUrl.searchParams.get('username') || '').toLowerCase();
+      const viewerObj = viewer ? await getUserFromDb(viewer) : null;
+      jsonResponse(res, 200, { success:true, features: visible, isVip: isVipActiveUser(viewerObj) });
 
     } else if (parsedUrl.pathname === '/api/feature-access' && req.method === 'GET') {
       const rawFeatureId = parsedUrl.searchParams.get('feature') || 'capcutPro';
