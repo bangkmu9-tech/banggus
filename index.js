@@ -1635,11 +1635,17 @@ async function getReferralOwner(code) {
 // ====== SESI LOGIN PERMANEN (disimpan di database, tahan refresh / tutup Chrome / restart server) ======
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // sesi berlaku 30 hari, otomatis diperpanjang saat dipakai
 const sessionMemoryFallback = new Map();
+const SESSION_FALLBACK_MAX = 2000;
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of sessionMemoryFallback) if (!v || !v.expiresAt || v.expiresAt < now) sessionMemoryFallback.delete(k);
+}, 10 * 60 * 1000).unref();
 function hashSessionToken(token) { return crypto.createHash('sha256').update(String(token || '')).digest('hex'); }
 async function createSessionToken(username) {
   const token = 'token_' + crypto.randomBytes(32).toString('hex');
   const now = Date.now();
   const data = { username: String(username).toLowerCase(), createdAt: now, lastSeen: now, expiresAt: now + SESSION_TTL_MS };
+  if (sessionMemoryFallback.size >= SESSION_FALLBACK_MAX) sessionMemoryFallback.delete(sessionMemoryFallback.keys().next().value);
   sessionMemoryFallback.set(hashSessionToken(token), data);
   try { await set(ref(db, 'sessions/' + hashSessionToken(token)), data); } catch (e) { console.error('Gagal simpan sesi ke database:', e.message); }
   return token;
@@ -1712,6 +1718,10 @@ async function saveVideoToDb(videoUrl) { await set(ref(db, `settings/featuredVid
 // ====== GLOBAL CHAT HELPERS ======
 async function getGlobalChatFromDb() {
   const snapshot = await get(child(ref(db), `globalChat`));
+  return snapshot.exists() ? snapshot.val() : {};
+}
+async function getGlobalChatRecentFromDb(n) {
+  const snapshot = await get(query(ref(db, 'globalChat'), orderByKey(), limitToLast(n)));
   return snapshot.exists() ? snapshot.val() : {};
 }
 async function saveGlobalChatMessageToDb(id, data) { await set(ref(db, `globalChat/${id}`), data); }
@@ -2363,8 +2373,12 @@ async function sweepExpiredBonusQuotas() {
     console.error('[BONUS SWEEP] Error:', e.message);
   }
 }
-setTimeout(sweepExpiredBonusQuotas, 15 * 1000);
-setInterval(sweepExpiredBonusQuotas, 10 * 60 * 1000);
+// Bonus tidak pernah kedaluwarsa (BONUS_EXPIRY_MS = MAX_SAFE_INTEGER) dan pengecekan tetap jalan per request,
+// jadi sapuan seluruh tabel users hanya dijalankan bila masa berlaku bonus memang dipakai.
+if (BONUS_EXPIRY_MS < Number.MAX_SAFE_INTEGER) {
+  setTimeout(sweepExpiredBonusQuotas, 15 * 1000).unref();
+  setInterval(sweepExpiredBonusQuotas, 10 * 60 * 1000).unref();
+}
 
 // ====== HD FOTO (UPSCALE) - tanpa dependensi tambahan ======
 const UPSCALE_ENDPOINT = 'https://api.kyzznekoo.my.id/api/imgbb/upscale-image';
@@ -2375,9 +2389,20 @@ const UPSCALE_UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML
 
 // Penyimpanan sementara agar gambar upload user punya URL publik (API upscale butuh parameter ?image=)
 const hdTempImages = new Map();
+const TEMP_CACHE_MAX_BYTES = Number(process.env.TEMP_CACHE_MAX_MB || 48) * 1024 * 1024;
+function tempCacheEvict(map, incoming) {
+  let total = incoming;
+  for (const v of map.values()) total += v.buffer.length;
+  for (const k of map.keys()) {
+    if (total <= TEMP_CACHE_MAX_BYTES) break;
+    total -= map.get(k).buffer.length;
+    map.delete(k);
+  }
+}
 function hdTempStore(buffer, contentType) {
   const token = crypto.randomBytes(16).toString('hex');
-  hdTempImages.set(token, { buffer, contentType, exp: Date.now() + 5 * 60 * 1000 });
+  tempCacheEvict(hdTempImages, buffer.length);
+  hdTempImages.set(token, { buffer, contentType, exp: Date.now() + 3 * 60 * 1000 });
   return token;
 }
 setInterval(() => {
@@ -2399,7 +2424,8 @@ const LIVE_VIDEO_MIMES = ['video/mp4', 'video/webm', 'video/quicktime', 'video/o
 const liveTempMedia = new Map();
 function liveTempStore(buffer, contentType) {
   const token = crypto.randomBytes(16).toString('hex');
-  liveTempMedia.set(token, { buffer, contentType, exp: Date.now() + 10 * 60 * 1000 });
+  tempCacheEvict(liveTempMedia, buffer.length);
+  liveTempMedia.set(token, { buffer, contentType, exp: Date.now() + 5 * 60 * 1000 });
   return token;
 }
 setInterval(() => {
@@ -12644,14 +12670,19 @@ function readBody(req) {
   // Dipanggil ulang (mis. oleh guard API key lalu oleh handler) -> memakai hasil bacaan yang sama.
   if (req.__bodyPromise) return req.__bodyPromise;
   req.__bodyPromise = new Promise((resolve, reject) => {
-    let body = '';
+    const parts = [];
     let size = 0;
     req.on('data', chunk => {
       size += chunk.length;
-      if (size > 50 * 1024 * 1024) { reject(new Error('Payload too large')); req.destroy(); }
-      body += chunk;
+      if (size > 50 * 1024 * 1024) { parts.length = 0; reject(new Error('Payload too large')); req.destroy(); return; }
+      parts.push(chunk);
     });
-    req.on('end', () => { if (body.length <= 200000) req.__reqBody = body; resolve(body); });
+    req.on('end', () => {
+      const body = Buffer.concat(parts).toString('utf8');
+      parts.length = 0;
+      if (body.length <= 200000) req.__reqBody = body;
+      resolve(body);
+    });
     req.on('error', reject);
   });
   return req.__bodyPromise;
@@ -15529,7 +15560,7 @@ const server = http.createServer(async (req, res) => {
 
     } else if (parsedUrl.pathname === '/api/chat/messages' && req.method === 'GET') {
       // Pesan chat TIDAK dihapus otomatis (permanen sampai admin menghapus manual).
-      const allMessages = await getGlobalChatFromDb();
+      const allMessages = await getGlobalChatRecentFromDb(CHAT_MAX_RETURN);
       const sortedEntries = Object.entries(allMessages).filter(([, m]) => m && typeof m === 'object').sort((a, b) => (a[1].timestamp || 0) - (b[1].timestamp || 0)).slice(-CHAT_MAX_RETURN);
       const messages = {};
       sortedEntries.forEach(([id, m]) => { messages[id] = m; });
@@ -15761,13 +15792,14 @@ const server = http.createServer(async (req, res) => {
       if (chunks.length !== meta.totalChunks) return jsonResponse(res, 400, { success: false, message: 'Chunk tidak lengkap: ' + chunks.length + '/' + meta.totalChunks });
       const buffers = chunks.map(c => fs.readFileSync(path.join(uploadSessionDir, c)));
       const fullBuffer = Buffer.concat(buffers);
-      const base64 = fullBuffer.toString('base64');
-      const dataUrl = 'data:' + (meta.fileType || 'video/mp4') + ';base64,' + base64;
+      buffers.length = 0;
+      const fullSize = fullBuffer.length;
+      const dataUrl = 'data:' + (meta.fileType || 'video/mp4') + ';base64,' + fullBuffer.toString('base64');
       await saveVideoToDb(dataUrl);
       chunks.forEach(c => { try { fs.unlinkSync(path.join(uploadSessionDir, c)); } catch(e){} });
       try { fs.unlinkSync(path.join(uploadSessionDir, 'meta.json')); } catch(e){}
       try { fs.rmdirSync(uploadSessionDir); } catch(e){}
-      jsonResponse(res, 200, { success: true, message: 'Video tersimpan', size: fullBuffer.length });
+      jsonResponse(res, 200, { success: true, message: 'Video tersimpan', size: fullSize });
 
     } else if (parsedUrl.pathname === '/api/admin/get-all-users') {
       const username = parsedUrl.searchParams.get('username');
