@@ -1898,6 +1898,10 @@ function normalizeAccessTier(v) { const t=String(v||'all').toLowerCase(); return
 // Pengecualian: fitur yang dinonaktifkan penuh ('disabled') tetap tertutup. Limit request creator tetap terpotong seperti biasa.
 function isCreatorActive(u) { return !!(u && u.isCreator && u.creatorActive); }
 function userMatchesAccessTier(userObj, requiredTier) { const tier=normalizeAccessTier(requiredTier); if(!userObj || userObj.isAdmin) return true; if(tier==='all') return true; if(tier==='disabled') return false; if(isCreatorActive(userObj)) return true; const actual=accountTierOf(userObj); if(tier==='vip') return actual==='plus'||actual==='vip'||actual==='pro'||!!userObj.isVipAccount; if(tier==='user') return actual==='user'; if(tier==='plus') return actual==='plus'||actual==='pro'; if(tier==='pro') return actual==='pro'; return false; }
+// Tier berbayar yang bisa diatur admin lewat Kelola VIP (null = user biasa)
+const ADMIN_SETTABLE_TIERS = ['plus', 'pro', 'vip'];
+function normalizeAdminTier(v, fallback) { const t = String(v || '').toLowerCase().trim(); return ADMIN_SETTABLE_TIERS.includes(t) ? t : (fallback || 'vip'); }
+function adminVipTierOf(u) { if (!u) return null; const t = String(u.accountTier || '').toLowerCase(); if (ADMIN_SETTABLE_TIERS.includes(t)) return t; return u.isVipAccount ? 'vip' : null; }
 function accessTierLabel(tier) { return ({all:'Semua User',user:'User saja',plus:'Plus saja',pro:'Pro saja',vip:'VIP saja',disabled:'Nonaktif'})[normalizeAccessTier(tier)] || 'Semua User'; }
 async function getCreatorRequestsFromDb() { const x=await get(child(ref(db),'creatorRequests')); return x.exists()?x.val():{}; }
 async function getCreatorWithdrawalsFromDb() { const x=await get(child(ref(db),'creatorWithdrawals')); return x.exists()?x.val():{}; }
@@ -5007,8 +5011,7 @@ const htmlTemplate = `<!DOCTYPE html>
   #nav-drawer.open { transform:translateX(0); }
   .nav-link { display:flex; align-items:center; gap:10px; width:100%; padding:10px 12px; border-radius:9px; background:transparent; color:var(--text-1); font-size:13px; font-weight:500; border:1px solid transparent; cursor:pointer; text-align:left; font-family:inherit; transition:background 0.12s, color 0.12s, border-color 0.12s; }
   .nav-link:hover { background:var(--bg-2); color:var(--text-0); }
-  .nav-emo { display:inline-flex; align-items:center; justify-content:center; width:18px; flex-shrink:0; line-height:1; font-family:'Noto Sans Symbols','Noto Sans Symbols 2','Segoe UI Symbol','Apple Symbols',system-ui,sans-serif; color:var(--text-1); -webkit-filter:grayscale(1) brightness(1.55) contrast(.9); filter:grayscale(1) brightness(1.55) contrast(.9); opacity:.92; }
-  .nav-link.active .nav-emo { opacity:1; -webkit-filter:grayscale(1) brightness(1.9); filter:grayscale(1) brightness(1.9); }
+
   .nav-link.active { background:var(--accent-soft); color:var(--accent-text); border-color:rgba(59,125,230,0.3); font-weight:600; }
   .nav-link.orders-nav.active { background:rgba(96,165,250,0.12); color:#7dd3fc; border-color:rgba(96,165,250,0.3); }
   .nav-section-label { font-size:10px; font-weight:700; color:var(--text-2); text-transform:uppercase; letter-spacing:0.1em; padding:14px 12px 6px 12px; }
@@ -5541,37 +5544,37 @@ const htmlTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="nav-section-label">Fitur</div>
-    <button onclick="switchView('restApi')" data-nav="restApi" class="nav-link"><span class="nav-emo" style="font-size:16px;">⌘︎</span> REST API <span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">API</span></button>
-    <button onclick="switchView('generator')" data-nav="generator" class="nav-link active"><span class="nav-emo" style="font-size:16px;">⚡︎</span>Alight Motion</button>
-    <button onclick="switchView('hdfoto')" data-nav="hdfoto" class="nav-link hd-nav"><span class="nav-emo" style="font-size:16px;">🖼︎</span>HD Foto<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
-    <button onclick="switchView('fotolive')" data-nav="fotolive" class="nav-link live-nav"><span class="nav-emo" style="font-size:16px;">🎥︎</span>Foto Live<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
-    <button onclick="switchView('capcutpro')" data-nav="capcutpro" class="nav-link"><span class="nav-emo" style="font-size:16px;">✂︎</span>CapCut Pro<span id="capcut-nav-badge" class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">PRO</span></button>
-    <button onclick="switchView('svgToXml')" data-nav="svgToXml" class="nav-link"><span class="nav-emo" style="font-size:16px;">🧩︎</span>SVG → XML<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
-    <button onclick="switchView('imgToXml')" data-nav="imgToXml" class="nav-link"><span class="nav-emo" style="font-size:16px;">🎨︎</span>Gambar → XML<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
-    <button onclick="switchView('instagramLikes')" data-nav="instagramLikes" class="nav-link"><span class="nav-emo" style="font-size:16px;">🚀︎</span>Suntik Sosmed<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">4 Layanan</span></button>
-    <button onclick="switchView('channelVote')" data-nav="channelVote" class="nav-link"><span class="nav-emo" style="font-size:16px;">📊︎</span>Vote Saluran<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
-    <button onclick="switchView('whatsappReact')" data-nav="whatsappReact" class="nav-link"><span class="nav-emo" style="font-size:16px;">💬︎</span> React WhatsApp<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
-    <button onclick="switchView('netflixPremium')" data-nav="netflixPremium" class="nav-link"><span style="font-weight:900;color:#ff6670;font-size:17px;letter-spacing:-2px;margin-right:2px;">N</span>Netflix Premium<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
-    <button onclick="switchView('viuPremium')" data-nav="viuPremium" class="nav-link"><span style="font-weight:900;color:#a78bfa;font-size:17px;letter-spacing:-2px;margin-right:2px;">V</span>VIU Premium<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
-    <button onclick="switchView('cinema')" data-nav="cinema" class="nav-link"><span class="nav-emo" style="font-size:16px;">🎬︎</span>Nonton Film<span class="badge badge-ok" style="margin-left:auto;font-size:9px;padding:1px 6px;">NO LIMIT</span></button>
-    <button onclick="BanggusAI.open()" data-nav="banggusai" class="nav-link"><span class="nav-emo" style="font-size:16px;">🤖︎</span>AI Banggus<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">AI</span></button>
-    <button onclick="switchView('orders')" data-nav="orders" class="nav-link orders-nav"><span class="nav-emo" style="font-size:16px;">📋︎</span>Orderan Saya</button>
+    <button onclick="switchView('restApi')" data-nav="restApi" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></svg> REST API <span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">API</span></button>
+    <button onclick="switchView('generator')" data-nav="generator" class="nav-link active"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>Alight Motion</button>
+    <button onclick="switchView('hdfoto')" data-nav="hdfoto" class="nav-link hd-nav"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>HD Foto<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
+    <button onclick="switchView('fotolive')" data-nav="fotolive" class="nav-link live-nav"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="13" height="14" rx="2"/><path d="M15 10.8l6-3.4v9.2l-6-3.4z"/></svg>Foto Live<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
+    <button onclick="switchView('capcutpro')" data-nav="capcutpro" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5l4 14M12 5l4 14"/></svg>CapCut Pro<span id="capcut-nav-badge" class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">PRO</span></button>
+    <button onclick="switchView('svgToXml')" data-nav="svgToXml" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="m10 13-2 2 2 2"/><path d="m14 13 2 2-2 2"/></svg>SVG → XML<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
+    <button onclick="switchView('imgToXml')" data-nav="imgToXml" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>Gambar → XML<span class="badge badge-ok" style="margin-left:auto; font-size:9px; padding:1px 6px;">NEW</span></button>
+    <button onclick="switchView('instagramLikes')" data-nav="instagramLikes" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1"/></svg>Suntik Sosmed<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">4 Layanan</span></button>
+    <button onclick="switchView('channelVote')" data-nav="channelVote" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="20" x2="6" y2="12"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="18" y1="20" x2="18" y2="16"/><line x1="2" y1="20" x2="22" y2="20"/></svg>Vote Saluran<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
+    <button onclick="switchView('whatsappReact')" data-nav="whatsappReact" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg> React WhatsApp<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
+    <button onclick="switchView('netflixPremium')" data-nav="netflixPremium" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/></svg>Netflix Premium<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
+    <button onclick="switchView('viuPremium')" data-nav="viuPremium" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2"/><polyline points="17 2 12 7 7 2"/></svg>VIU Premium<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">NEW</span></button>
+    <button onclick="switchView('cinema')" data-nav="cinema" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>Nonton Film<span class="badge badge-ok" style="margin-left:auto;font-size:9px;padding:1px 6px;">NO LIMIT</span></button>
+    <button onclick="BanggusAI.open()" data-nav="banggusai" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><path d="M7.5 7.5l2 2m5 5 2 2m0-9-2 2m-5 5-2 2"/><circle cx="12" cy="12" r="4"/></svg>AI Banggus<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">AI</span></button>
+    <button onclick="switchView('orders')" data-nav="orders" class="nav-link orders-nav"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>Orderan Saya</button>
     <div class="nav-section-label">Akun</div>
-    <button onclick="switchView('vipshop')" data-nav="vipshop" class="nav-link"><span class="nav-emo" style="font-size:16px;">👑︎</span>Beli VIP<span class="badge badge-warn" style="margin-left:auto; font-size:9px; padding:1px 6px;">HOT</span></button>
-    <button onclick="switchView('chat')" data-nav="chat" class="nav-link"><span class="nav-emo" style="font-size:16px;">🗨︎</span>Chat Global<span id="chat-unread-badge" class="badge badge-err hide" style="margin-left:auto; font-size:9px; padding:1px 6px;">0</span></button>
-    <button onclick="switchView('profile')" data-nav="profile" class="nav-link"><span class="nav-emo" style="font-size:16px;">👤︎</span>Profil Akun</button>
+    <button onclick="switchView('vipshop')" data-nav="vipshop" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 4l3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/></svg>Beli VIP<span class="badge badge-warn" style="margin-left:auto; font-size:9px; padding:1px 6px;">HOT</span></button>
+    <button onclick="switchView('chat')" data-nav="chat" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Chat Global<span id="chat-unread-badge" class="badge badge-err hide" style="margin-left:auto; font-size:9px; padding:1px 6px;">0</span></button>
+    <button onclick="switchView('profile')" data-nav="profile" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Profil Akun</button>
     <div class="nav-section-label">Lainnya</div>
-    <button onclick="switchView('apkDownload')" data-nav="apkDownload" class="nav-link"><span class="nav-emo" style="font-size:16px;">📲︎</span>Download APK Resmi<span class="badge badge-ok" style="margin-left:auto;font-size:9px;padding:1px 6px;">APK</span></button>
-    <button onclick="switchView('announcement')" data-nav="announcement" class="nav-link"><span class="nav-emo" style="font-size:16px;">📢︎</span>Pengumuman</button>
-    <button onclick="switchView('request')" data-nav="request" class="nav-link"><span class="nav-emo" style="font-size:16px;">⭐︎</span>Request Fitur</button>
-    <button onclick="switchView('contact')" data-nav="contact" class="nav-link"><span class="nav-emo" style="font-size:16px;">📞︎</span>Hubungi Kami</button>
-    <button id="nav-banggus-ai-admin" onclick="BanggusAI.openAdmin()" class="nav-link hide"><span class="nav-emo" style="font-size:16px;">🧠︎</span>Kontrol AI</button>
-    <button id="nav-admin-btn" onclick="switchView('admin')" data-nav="admin" class="nav-link hide"><span class="nav-emo" style="font-size:16px;">🛡︎</span>Panel Admin</button>
-    <button id="nav-creators-btn" onclick="switchView('adminCreators')" data-nav="adminCreators" class="nav-link hide"><span class="nav-emo" style="font-size:16px;">👥︎</span>Kontrol Creator</button>
-    <button id="nav-withdrawals-btn" onclick="switchView('adminWithdrawals')" data-nav="adminWithdrawals" class="nav-link hide"><span class="nav-emo" style="font-size:16px;">💸︎</span>Penarikan Saldo Creator</button>
-    <button id="nav-creator-btn" onclick="switchView('creator')" data-nav="creator" class="nav-link"><span class="nav-emo" style="font-size:16px;">🌟︎</span>Daftar Menjadi Creator</button>
-    <button id="nav-access-btn" onclick="switchView('accessControl')" data-nav="accessControl" class="nav-link hide"><span class="nav-emo" style="font-size:16px;">🔐︎</span>Kontrol Akses</button>
-    <button id="nav-analytics-btn" onclick="switchView('analytics')" data-nav="analytics" class="nav-link hide"><span class="nav-emo" style="font-size:16px;">📈︎</span> Analitik Server</button>
+    <button onclick="switchView('apkDownload')" data-nav="apkDownload" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Download APK Resmi<span class="badge badge-ok" style="margin-left:auto;font-size:9px;padding:1px 6px;">APK</span></button>
+    <button onclick="switchView('announcement')" data-nav="announcement" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l19-9-9 19-2-8-8-2z"/></svg>Pengumuman</button>
+    <button onclick="switchView('request')" data-nav="request" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>Request Fitur</button>
+    <button onclick="switchView('contact')" data-nav="contact" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>Hubungi Kami</button>
+    <button id="nav-banggus-ai-admin" onclick="BanggusAI.openAdmin()" class="nav-link hide"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/><path d="M19 5l2-2"/></svg>Kontrol AI</button>
+    <button id="nav-admin-btn" onclick="switchView('admin')" data-nav="admin" class="nav-link hide"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Panel Admin</button>
+    <button id="nav-creators-btn" onclick="switchView('adminCreators')" data-nav="adminCreators" class="nav-link hide"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Kontrol Creator</button>
+    <button id="nav-withdrawals-btn" onclick="switchView('adminWithdrawals')" data-nav="adminWithdrawals" class="nav-link hide"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/></svg>Penarikan Saldo Creator</button>
+    <button id="nav-creator-btn" onclick="switchView('creator')" data-nav="creator" class="nav-link">Daftar Menjadi Creator</button>
+    <button id="nav-access-btn" onclick="switchView('accessControl')" data-nav="accessControl" class="nav-link hide"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Kontrol Akses</button>
+    <button id="nav-analytics-btn" onclick="switchView('analytics')" data-nav="analytics" class="nav-link hide"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg> Analitik Server</button>
     <div style="margin-top:auto; padding-top:14px; border-top:1px solid var(--line-2);">
       <div style="display:flex; align-items:center; gap:10px; padding:9px; background:var(--bg-2); border-radius:10px; border:1px solid var(--line-2); margin-bottom:9px;">
         <div class="brand-mark" style="width:34px; height:34px; font-size:14px; background:var(--bg-1); border:1px solid var(--line-2); box-shadow:none;"><span id="drawer-avatar" style="color:var(--accent-text);">?</span></div>
@@ -6648,11 +6651,7 @@ const htmlTemplate = `<!DOCTYPE html>
       <div>
         <div class="section-head" style="color:var(--warn);">Kelola VIP</div>
         <input type="text" id="vip-target-user" placeholder="Username target" class="inp" style="margin-bottom:7px;">
-        <select id="vip-target-tier" class="inp" style="margin-bottom:7px;">
-          <option value="vip">VIP</option>
-          <option value="plus">Plus</option>
-          <option value="pro">Pro</option>
-        </select>
+        <select id="vip-target-tier" class="inp" style="margin-bottom:7px;"><option value="vip" selected>Tier VIP</option><option value="plus">Tier Plus</option><option value="pro">Tier Pro</option></select>
         <div style="display:flex; gap:7px;">
           <input type="number" id="vip-duration-days" placeholder="Limit request" class="inp" style="flex:1;">
           <button onclick="handleSetVip()" class="btn btn-sm">Set Tier</button>
@@ -6661,7 +6660,7 @@ const htmlTemplate = `<!DOCTYPE html>
           <div style="font-size:10px; color:var(--warn); font-weight:700; text-transform:uppercase;">VIP / Plus / Pro Aktif</div>
           <button onclick="loadAdminVipList()" class="btn btn-ghost btn-xs">Refresh</button>
         </div>
-        <div id="admin-vip-list" style="display:flex; flex-direction:column; gap:6px; max-height:130px; overflow-y:auto; font-size:11px;">
+        <div id="admin-vip-list" style="display:flex; flex-direction:column; gap:6px; max-height:220px; overflow-y:auto; font-size:11px;">
           <p style="font-size:11px; color:var(--text-2); text-align:center; padding:6px; font-style:italic;">Memuat...</p>
         </div>
       </div>
@@ -6670,13 +6669,9 @@ const htmlTemplate = `<!DOCTYPE html>
         <div style="display:flex; flex-direction:column; gap:7px;">
           <input type="text" id="vip-create-username" placeholder="Username VIP" class="inp">
           <input type="text" id="vip-create-password" placeholder="Password VIP" class="inp mono">
-          <select id="vip-create-tier" class="inp">
-            <option value="vip">VIP</option>
-            <option value="plus">Plus</option>
-            <option value="pro">Pro</option>
-          </select>
           <input type="number" id="vip-create-days" placeholder="Limit request" class="inp">
-          <button onclick="handleCreateVipAccount()" class="btn btn-sm" style="background:var(--accent);">Buat Akun VIP</button>
+          <select id="vip-create-tier" class="inp"><option value="vip" selected>Tier VIP</option><option value="plus">Tier Plus</option><option value="pro">Tier Pro</option></select>
+          <button onclick="handleCreateVipAccount()" class="btn btn-sm" style="background:var(--accent);">Buat Akun</button>
         </div>
         <div style="display:flex; justify-content:space-between; align-items:center; margin:9px 0 6px;">
           <div style="font-size:10px; color:var(--accent-text); font-weight:700; text-transform:uppercase;">Akun VIP Dibuat</div>
@@ -11766,8 +11761,7 @@ async function handleSetVip() {
   if (!isAdminUser) return;
   const targetUser = document.getElementById('vip-target-user').value.trim();
   const requestLimit = parseInt(document.getElementById('vip-duration-days').value);
-  const tierEl = document.getElementById('vip-target-tier');
-  const tier = tierEl ? tierEl.value : 'vip';
+  const tier = (document.getElementById('vip-target-tier') || {}).value || 'vip';
   if (!targetUser || isNaN(requestLimit)) return showToast('Lengkapi!', 'error');
   try {
     const res = await fetch('/api/admin/set-vip', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ username: loggedInUsername, targetUser, requestLimit, tier }) });
@@ -11784,13 +11778,27 @@ async function loadAdminVipList() {
     const data = await res.json();
     const container = document.getElementById('admin-vip-list');
     if (data.success && Object.keys(data.vipUsers).length > 0) {
-      container.innerHTML = Object.entries(data.vipUsers).map(([uname, val]) => '<div style="display:flex; justify-content:space-between; align-items:center; padding:7px 9px; background:var(--bg-0); border:1px solid rgba(251,191,36,0.2); border-radius:6px;"><div><span style="color:var(--warn); font-weight:700;">' + uname + '</span> <span class="badge badge-tier-' + (val.tier || 'vip') + '" style="font-size:9px; padding:1px 6px;">' + String(val.tier || 'vip').toUpperCase() + '</span><span style="color:var(--text-2); display:block; font-size:9px;">Limit: ' + Number(val.requestUsed || 0).toLocaleString('id-ID') + '/' + Number(val.requestLimit || 0).toLocaleString('id-ID') + ' request • sisa ' + Number(val.requestRemaining || 0).toLocaleString('id-ID') + '</span></div><button onclick="handleRemoveVip(\\'' + uname + '\\')" class="btn btn-ghost btn-xs" style="color:var(--err);">Hapus</button></div>').join('');
+      container.innerHTML = Object.entries(data.vipUsers).map(([uname, val]) => {
+        const tier = String(val.tier || 'vip').toLowerCase();
+        const tierOpts = ['vip','plus','pro'].map(t => '<option value="' + t + '"' + (t === tier ? ' selected' : '') + '>' + t.toUpperCase() + '</option>').join('');
+        return '<div style="padding:7px 9px; background:var(--bg-0); border:1px solid rgba(251,191,36,0.2); border-radius:6px;"><div style="display:flex; justify-content:space-between; align-items:center; gap:6px;"><div style="min-width:0;"><span style="color:var(--warn); font-weight:700;">' + escapeHtml(uname) + '</span> <span class="badge badge-tier-' + tier + '">' + tier.toUpperCase() + '</span><span style="color:var(--text-2); display:block; font-size:9px;">Limit: ' + Number(val.requestUsed || 0).toLocaleString('id-ID') + '/' + Number(val.requestLimit || 0).toLocaleString('id-ID') + ' request • sisa ' + Number(val.requestRemaining || 0).toLocaleString('id-ID') + '</span></div><div style="display:flex; gap:4px; align-items:center; flex-shrink:0;"><select class="inp" style="padding:3px 5px; font-size:10px; width:auto;" onchange="handleChangeVipTier(\\'' + escapeHtml(uname) + '\\', this.value)">' + tierOpts + '</select><button onclick="handleRemoveVip(\\'' + escapeHtml(uname) + '\\')" class="btn btn-ghost btn-xs" style="color:var(--err);">Hapus</button></div></div></div>';
+      }).join('');
     } else container.innerHTML = '<p style="font-size:11px; color:var(--text-2); text-align:center; padding:6px; font-style:italic;">Tidak ada</p>';
   } catch(e) {}
 }
 
+async function handleChangeVipTier(targetUser, tier) {
+  if (!isAdminUser) return;
+  try {
+    const res = await fetch('/api/admin/set-tier', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ username: loggedInUsername, targetUser, tier }) });
+    const data = await res.json();
+    if (data.success) { showToast(data.message, 'success'); loadAdminVipList(); loadVipAccounts(); loadAllUsers(); }
+    else { showToast(data.message || 'Gagal', 'error'); loadAdminVipList(); }
+  } catch(e) { showToast('Gagal', 'error'); }
+}
+
 async function handleRemoveVip(targetUser) {
-  if (!confirm('Cabut VIP untuk ' + targetUser + '?')) return;
+  if (!confirm('Cabut VIP/Plus/Pro untuk ' + targetUser + '?')) return;
   try {
     const res = await fetch('/api/admin/remove-vip', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ username: loggedInUsername, targetUser }) });
     const data = await res.json();
@@ -11803,8 +11811,7 @@ async function handleCreateVipAccount() {
   const vipUsername = document.getElementById('vip-create-username').value.trim().toLowerCase();
   const vipPassword = document.getElementById('vip-create-password').value.trim();
   const requestLimit = parseInt(document.getElementById('vip-create-days').value);
-  const createTierEl = document.getElementById('vip-create-tier');
-  const tier = createTierEl ? createTierEl.value : 'vip';
+  const tier = (document.getElementById('vip-create-tier') || {}).value || 'vip';
   if (!vipUsername || !vipPassword || isNaN(requestLimit)) return showToast('Lengkapi!', 'error');
   if (vipPassword.length < 4) return showToast('Pass min 4!', 'error');
   if (requestLimit < 10 || requestLimit % 10 !== 0) return showToast('Minimal 10 request dan kelipatan 10!', 'error');
@@ -11831,7 +11838,7 @@ async function loadVipAccounts() {
       const now = Date.now();
       container.innerHTML = Object.entries(data.vipAccounts).map(([uname, val]) => {
         const isActive = !!val.isActive;
-        return '<div style="padding:9px 11px; background:linear-gradient(135deg,var(--warn-soft),var(--accent-soft)); border:1px solid rgba(251,191,36,0.3); border-radius:8px;"><div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:5px;"><div style="flex:1; min-width:0;"><div class="mono" style="font-size:11px; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(uname) + ' <span class="badge badge-tier-' + escapeHtml(val.tier || 'vip') + '" style="font-size:9px; padding:1px 6px;">' + escapeHtml(String(val.tier || 'vip').toUpperCase()) + '</span></div><div class="mono" style="font-size:10px; color:var(--text-2);">Pwd: ' + escapeHtml(val.password) + '</div><div class="mono" style="font-size:10px;color:var(--warn);">' + Number(val.requestLimit || 0).toLocaleString('id-ID') + ' request</div></div><span class="badge ' + (isActive ? 'badge-ok' : 'badge-err') + '">' + (isActive ? Number(val.requestRemaining || 0).toLocaleString('id-ID') + ' SISA' : 'HABIS') + '</span></div><div style="display:flex; justify-content:space-between; align-items:center; font-size:10px;"><span style="color:var(--warn);">Terpakai ' + Number(val.requestUsed || 0).toLocaleString('id-ID') + '/' + Number(val.requestLimit || 0).toLocaleString('id-ID') + ' request</span><div style="display:flex; gap:3px;"><button onclick="copyVipCredentials(\\'' + escapeHtml(uname) + '\\', \\'' + escapeHtml(val.password) + '\\')" class="btn btn-ghost btn-xs"></button><button onclick="deleteVipAccount(\\'' + escapeHtml(uname) + '\\')" class="btn btn-ghost btn-xs" style="color:var(--err);"></button></div></div></div>';
+        return '<div style="padding:9px 11px; background:linear-gradient(135deg,var(--warn-soft),var(--accent-soft)); border:1px solid rgba(251,191,36,0.3); border-radius:8px;"><div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:5px;"><div style="flex:1; min-width:0;"><div class="mono" style="font-size:11px; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(uname) + '</div><div class="mono" style="font-size:10px; color:var(--text-2);">Pwd: ' + escapeHtml(val.password) + '</div><div class="mono" style="font-size:10px;color:var(--warn);">' + String(val.tier || 'vip').toUpperCase() + ' • ' + Number(val.requestLimit || 0).toLocaleString('id-ID') + ' request</div></div><span class="badge ' + (isActive ? 'badge-ok' : 'badge-err') + '">' + (isActive ? Number(val.requestRemaining || 0).toLocaleString('id-ID') + ' SISA' : 'HABIS') + '</span></div><div style="display:flex; justify-content:space-between; align-items:center; font-size:10px;"><span style="color:var(--warn);">Terpakai ' + Number(val.requestUsed || 0).toLocaleString('id-ID') + '/' + Number(val.requestLimit || 0).toLocaleString('id-ID') + ' request</span><div style="display:flex; gap:3px;"><button onclick="copyVipCredentials(\\'' + escapeHtml(uname) + '\\', \\'' + escapeHtml(val.password) + '\\')" class="btn btn-ghost btn-xs"></button><button onclick="deleteVipAccount(\\'' + escapeHtml(uname) + '\\')" class="btn btn-ghost btn-xs" style="color:var(--err);"></button></div></div></div>';
       }).join('');
     } else container.innerHTML = '<p style="font-size:11px; color:var(--text-2); text-align:center; padding:6px; font-style:italic;">Belum ada</p>';
   } catch(e) {}
@@ -16146,7 +16153,7 @@ const server = http.createServer(async (req, res) => {
     } else if (parsedUrl.pathname === '/api/admin/create-vip-account' && req.method === 'POST') {
       const body = await readBody(req);
       const { adminUsername, vipUsername, vipPassword, requestLimit, tier } = JSON.parse(body);
-      const createTier = ['vip','plus','pro'].includes(String(tier || 'vip').toLowerCase()) ? String(tier || 'vip').toLowerCase() : 'vip';
+      const newTier = normalizeAdminTier(tier, 'vip');
       const adminObj = await getUserFromDb(String(adminUsername || '').toLowerCase());
       if (!adminObj || !adminObj.isAdmin) return jsonResponse(res, 403, { success: false, message: 'Akses ditolak!' });
       const cleanVipUser = String(vipUsername || '').toLowerCase().trim();
@@ -16156,10 +16163,10 @@ const server = http.createServer(async (req, res) => {
       const existingUser = await getUserFromDb(cleanVipUser);
       if (existingUser) return jsonResponse(res, 400, { success: false, message: 'Username sudah terdaftar!' });
       const now = Date.now();
-      await saveUserToDb(cleanVipUser, { password: vipPassword, email: 'vip@am-premium.local', isAdmin: false, activatedEmails: [], bonusQuota: 0, baseQuota: limit / 10, lastResetTime: now, vipUntil: 0, isVipAccount: createTier === 'vip', accountTier: createTier, requestLimit: limit, requestExhaustedAt: 0, createdBy: String(adminUsername || '').toLowerCase(), createdAt: now });
+      await saveUserToDb(cleanVipUser, { password: vipPassword, email: 'vip@am-premium.local', isAdmin: false, activatedEmails: [], bonusQuota: 0, baseQuota: limit / 10, lastResetTime: now, vipUntil: 0, isVipAccount: newTier === 'vip', accountTier: newTier, requestLimit: limit, requestExhaustedAt: 0, createdBy: String(adminUsername || '').toLowerCase(), createdAt: now });
       const vipAccId = 'vip_' + now + '_' + Math.random().toString(36).substring(2, 8);
-      await saveVipAccountToDb(vipAccId, { username: cleanVipUser, password: vipPassword, tier: createTier, requestLimit: limit, createdBy: String(adminUsername || '').toLowerCase(), createdAt: now });
-      jsonResponse(res, 200, { success: true, message: 'Akun ' + createTier.toUpperCase() + ' ' + cleanVipUser + ' dibuat dengan ' + limit.toLocaleString('id-ID') + ' request!', username: cleanVipUser, requestLimit, tier: createTier });
+      await saveVipAccountToDb(vipAccId, { username: cleanVipUser, password: vipPassword, requestLimit: limit, tier: newTier, createdBy: String(adminUsername || '').toLowerCase(), createdAt: now });
+      jsonResponse(res, 200, { success: true, message: 'Akun ' + newTier.toUpperCase() + ' ' + cleanVipUser + ' dibuat dengan ' + limit.toLocaleString('id-ID') + ' request!', username: cleanVipUser, requestLimit, tier: newTier });
 
     } else if (parsedUrl.pathname === '/api/admin/get-vip-accounts' && req.method === 'GET') {
       const username = parsedUrl.searchParams.get('username');
@@ -16171,7 +16178,7 @@ const server = http.createServer(async (req, res) => {
       for (const [id, acc] of Object.entries(vipAccounts)) {
         const userData = await getUserFromDb(acc.username);
         const s = userData ? userRequestStats(userData) : null;
-        enriched[id] = { ...acc, requestLimit: s ? s.totalRequests : 0, requestUsed: s ? s.usedRequests : 0, requestRemaining: s ? s.remainingRequests : 0, isActive: !!s && s.remainingRequests > 0, exists: !!userData };
+        enriched[id] = { ...acc, tier: (userData ? adminVipTierOf(userData) : null) || acc.tier || 'vip', requestLimit: s ? s.totalRequests : 0, requestUsed: s ? s.usedRequests : 0, requestRemaining: s ? s.remainingRequests : 0, isActive: !!s && s.remainingRequests > 0, exists: !!userData };
       }
       jsonResponse(res, 200, { success: true, vipAccounts: enriched });
 
@@ -16344,7 +16351,7 @@ const server = http.createServer(async (req, res) => {
       const { username, targetUser, requestLimit, tier } = JSON.parse(body);
       const adminObj = await getUserFromDb(username.toLowerCase());
       if (!adminObj || !adminObj.isAdmin) return jsonResponse(res, 403, { success: false, message: 'Akses ditolak.' });
-      const setTier = ['vip','plus','pro'].includes(String(tier || 'vip').toLowerCase()) ? String(tier || 'vip').toLowerCase() : 'vip';
+      const newTier = normalizeAdminTier(tier, 'vip');
       const cleanTarget = String(targetUser || '').toLowerCase();
       const limit = parseInt(requestLimit);
       const targetObj = await getUserFromDb(cleanTarget);
@@ -16356,11 +16363,11 @@ const server = http.createServer(async (req, res) => {
       targetObj.requestLimit = limit;
       targetObj.requestExhaustedAt = 0;
       targetObj.vipUntil = 0;
-      targetObj.accountTier = setTier;
-      targetObj.isVipAccount = setTier === 'vip';
+      targetObj.accountTier = newTier;
+      targetObj.isVipAccount = newTier === 'vip';
       await saveUserToDb(cleanTarget, targetObj);
-      pushInBackground({ title: 'Limit Request Diperbarui', body: 'Akun kamu menjadi ' + setTier.toUpperCase() + ' dengan ' + limit.toLocaleString('id-ID') + ' request.', tag: 'request-admin-' + Date.now(), type: 'vip', url: '/' }, { onlyUsers: [cleanTarget] });
-      jsonResponse(res, 200, { success: true, message: cleanTarget + ' diatur menjadi ' + setTier.toUpperCase() + ' dengan ' + limit.toLocaleString('id-ID') + ' request!' });
+      pushInBackground({ title: 'Akun ' + newTier.toUpperCase() + ' Diperbarui', body: 'Akun kamu kini ' + newTier.toUpperCase() + ' dengan ' + limit.toLocaleString('id-ID') + ' request.', tag: 'request-admin-' + Date.now(), type: 'vip', url: '/' }, { onlyUsers: [cleanTarget] });
+      jsonResponse(res, 200, { success: true, message: cleanTarget + ' diatur ke ' + newTier.toUpperCase() + ' dengan ' + limit.toLocaleString('id-ID') + ' request!' });
 
     } else if (parsedUrl.pathname === '/api/admin/get-vip-list') {
       const username = parsedUrl.searchParams.get('username');
@@ -16370,10 +16377,27 @@ const server = http.createServer(async (req, res) => {
       const vipUsers = {};
       const now = Date.now();
       for (let [uname, udata] of Object.entries(allUsers)) {
-        const rawTier = String(udata.accountTier || '').toLowerCase();
-        if (!udata.isAdmin && (udata.isVipAccount || rawTier === 'plus' || rawTier === 'pro')) { const s = userRequestStats(udata); vipUsers[uname] = { tier: (rawTier === 'plus' || rawTier === 'pro') ? rawTier : 'vip', requestLimit: s.totalRequests, requestUsed: s.usedRequests, requestRemaining: s.remainingRequests }; }
+        const vt = adminVipTierOf(udata);
+        if (vt && !udata.isAdmin) { const s = userRequestStats(udata); vipUsers[uname] = { tier: vt, requestLimit: s.totalRequests, requestUsed: s.usedRequests, requestRemaining: s.remainingRequests }; }
       }
       jsonResponse(res, 200, { success: true, vipUsers });
+
+    } else if (parsedUrl.pathname === '/api/admin/set-tier' && req.method === 'POST') {
+      const body = await readBody(req);
+      const { username, targetUser, tier } = JSON.parse(body);
+      const adminObj = await getUserFromDb(String(username || '').toLowerCase());
+      if (!adminObj || !adminObj.isAdmin) return jsonResponse(res, 403, { success: false, message: 'Akses ditolak.' });
+      const cleanTarget = String(targetUser || '').toLowerCase();
+      const targetObj = await getUserFromDb(cleanTarget);
+      if (!targetObj) return jsonResponse(res, 400, { success: false, message: 'User target tidak ditemukan!' });
+      if (targetObj.isAdmin) return jsonResponse(res, 400, { success: false, message: 'Tier akun admin tidak dapat diubah.' });
+      const newTier = normalizeAdminTier(tier, '');
+      if (!newTier) return jsonResponse(res, 400, { success: false, message: 'Tier harus plus, pro, atau vip.' });
+      targetObj.accountTier = newTier;
+      targetObj.isVipAccount = newTier === 'vip';
+      await saveUserToDb(cleanTarget, targetObj);
+      pushInBackground({ title: 'Tier Akun Diperbarui', body: 'Akun kamu kini ' + newTier.toUpperCase() + '.', tag: 'tier-admin-' + Date.now(), type: 'vip', url: '/' }, { onlyUsers: [cleanTarget] });
+      jsonResponse(res, 200, { success: true, message: cleanTarget + ' kini ' + newTier.toUpperCase() + '.', tier: newTier });
 
     } else if (parsedUrl.pathname === '/api/admin/remove-vip' && req.method === 'POST') {
       const body = await readBody(req);
