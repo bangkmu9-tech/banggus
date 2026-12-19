@@ -82,13 +82,20 @@ const BASE_QUOTA = 2;
 // Limit dari kode redeem (bonusQuota) tidak ikut dihitung sebagai VIP: begitu limit VIP habis,
 // user otomatis menjadi user biasa dan sisa limit redeem tetap bisa dipakai di fitur non-VIP.
 // Pemakaian selalu memakai limit VIP lebih dulu (daftar pemakaian bersifat berurutan), baru limit redeem.
+// Akun tier Plus/Pro (diatur admin / dibeli) juga dianggap "berstatus VIP" untuk fitur Khusus VIP,
+// walau flag isVipAccount hanya true untuk tier 'vip'.
+function hasPaidTierFlag(u) {
+  if (!u) return false;
+  const t = String(u.accountTier || '').toLowerCase();
+  return !!u.isVipAccount || t === 'plus' || t === 'pro' || t === 'vip';
+}
 function isVipActiveUser(u) {
-  if (!u || !u.isVipAccount) return false;
+  if (!u || !hasPaidTierFlag(u)) return false;
   const used = u.activatedEmails ? u.activatedEmails.length : 0;
   return used < Number(u.baseQuota || BASE_QUOTA);
 }
 function userVipRemainingRequests(u) {
-  if (!u || !u.isVipAccount) return 0;
+  if (!u || !hasPaidTierFlag(u)) return 0;
   const used = u.activatedEmails ? u.activatedEmails.length : 0;
   return Math.max(0, Number(u.baseQuota || BASE_QUOTA) - used) * 10;
 }
@@ -5055,6 +5062,10 @@ const htmlTemplate = `<!DOCTYPE html>
   .chat-role-badge { display:inline-flex; align-items:center; padding:2px 5px; border-radius:999px; font-size:8.5px; font-weight:800; letter-spacing:.03em; border:1px solid var(--line-2); }
   .chat-role-vip { color:var(--warn); background:var(--warn-soft); border-color:rgba(251,191,36,.3); }
   .chat-role-user { color:var(--text-2); background:var(--bg-0); }
+  .chat-role-badge.badge-tier-vip { background:#facc15; color:#3b2a00; border-color:#eab308; }
+  .chat-role-badge.badge-tier-plus { background:#9333ea; color:#fff; border-color:#a855f7; }
+  .chat-role-badge.badge-tier-pro { background:#dc2626; color:#fff; border-color:#ef4444; }
+  .chat-role-badge.badge-tier-creator { background:#2563eb; color:#fff; border-color:#3b82f6; }
   .chat-edit-mark { font-size:9px; opacity:.6; margin-left:3px; }
   .chat-action-menu { position:fixed; z-index:10000; min-width:150px; background:var(--bg-1); border:1px solid var(--line-2); border-radius:12px; padding:6px; box-shadow:0 15px 45px rgba(0,0,0,.45); }
   .chat-action-menu button { width:100%; border:0; background:transparent; color:var(--text-0); text-align:left; padding:9px 10px; border-radius:8px; font-family:inherit; font-size:12px; cursor:pointer; }
@@ -12128,7 +12139,10 @@ function renderGlobalChat(data) {
     const isToday = new Date(msg.timestamp).toDateString() === new Date().toDateString();
     const timeStr = isToday ? time : date + ' ' + time;
     const avatar = msg.avatar ? '<img src="' + escapeHtml(msg.avatar) + '" alt="avatar">' : escapeHtml(String(msg.username || '?').charAt(0).toUpperCase());
-    const roleBadge = isAdmin ? '<span class="chat-role-badge chat-role-vip">ADMIN</span>' : (isVip ? '<span class="chat-role-badge chat-role-vip">VIP</span>' : '<span class="chat-role-badge chat-role-user">USER</span>');
+    const msgTier = String(msg.accountTier || (isAdmin ? 'admin' : (isVip ? 'vip' : 'user'))).toLowerCase();
+    const CHAT_TIER_BADGE = { admin:['chat-role-vip','ADMIN'], creator:['badge-tier-creator','CREATOR'], pro:['badge-tier-pro','PRO'], plus:['badge-tier-plus','PLUS'], vip:['badge-tier-vip','VIP'], user:['chat-role-user','USER'] };
+    const tb = CHAT_TIER_BADGE[isAdmin ? 'admin' : msgTier] || CHAT_TIER_BADGE.user;
+    const roleBadge = '<span class="chat-role-badge ' + tb[0] + '">' + tb[1] + '</span>';
     const ownAttrs = ' onclick="if(event.target.closest(&quot;button,.chat-mention,.chat-reply-quote&quot;)) return; openChatMessageActions(this.dataset.messageId)" oncontextmenu="event.preventDefault();openChatMessageActions(this.dataset.messageId)"';
     const mentionedClass = (!isMe && chatIsMentioningMe(msg)) ? ' chat-msg-mentioned' : '';
     const bodyHtml = isPoll ? renderChatPoll(id, msg) : renderChatReplyQuote(msg) + '<div>' + renderChatText(msg) + (msg.editedAt ? '<span class="chat-edit-mark">(diedit)</span>' : '') + '</div>';
@@ -16098,7 +16112,16 @@ const server = http.createServer(async (req, res) => {
       const allMessages = await getGlobalChatRecentFromDb(CHAT_MAX_RETURN);
       const sortedEntries = Object.entries(allMessages).filter(([, m]) => m && typeof m === 'object').sort((a, b) => (a[1].timestamp || 0) - (b[1].timestamp || 0)).slice(-CHAT_MAX_RETURN);
       const messages = {};
-      sortedEntries.forEach(([id, m]) => { messages[id] = m; });
+      // Badge tier (PRO/PLUS/VIP/CREATOR/ADMIN) diambil dari data akun terkini, bukan dari saat pesan dikirim.
+      const tierCache = {};
+      const chatNames = [...new Set(sortedEntries.map(([, m]) => String(m.username || '').toLowerCase()).filter(Boolean))];
+      await Promise.all(chatNames.map(async (n) => {
+        try { const uo = await getUserFromDb(n); tierCache[n] = uo ? accountTierOf(uo) : null; } catch (e) { tierCache[n] = null; }
+      }));
+      sortedEntries.forEach(([id, m]) => {
+        const t = tierCache[String(m.username || '').toLowerCase()];
+        messages[id] = t ? Object.assign({}, m, { accountTier: t }) : m;
+      });
       jsonResponse(res, 200, { success: true, messages });
 
     } else if (parsedUrl.pathname === '/api/chat/send' && req.method === 'POST') {
@@ -16115,7 +16138,7 @@ const server = http.createServer(async (req, res) => {
       const totalCount = Number(userObj.baseQuota || BASE_QUOTA) + Number(userObj.bonusQuota || 0);
       const isVipActive = isVipActiveUser(userObj);
       const msgId = 'msg_' + now + '_' + Math.random().toString(36).substring(2, 8);
-      const msgData = { username: cleanUser, message: trimmedMsg, timestamp: now, isAdmin: !!userObj.isAdmin, isVip: !!isVipActive, avatar: userObj.avatar || '' };
+      const msgData = { username: cleanUser, message: trimmedMsg, timestamp: now, isAdmin: !!userObj.isAdmin, isVip: !!isVipActive, accountTier: accountTierOf(userObj), avatar: userObj.avatar || '' };
       // Balas pesan (reply) seperti WhatsApp: simpan cuplikan pesan asli.
       if (replyTo && isValidChatMessageId(String(replyTo))) {
         const orig = await getGlobalChatMessageFromDb(String(replyTo));
@@ -16195,6 +16218,7 @@ const server = http.createServer(async (req, res) => {
         message: 'Polling: ' + pollQuestion,
         timestamp: pollNow,
         isAdmin: true,
+        accountTier: 'admin',
         isVip: !!(pollAdmin.vipUntil && pollAdmin.vipUntil > pollNow),
         type: 'poll',
         poll: { question: pollQuestion, options: pollOptions, closed: false }
