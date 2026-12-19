@@ -321,7 +321,9 @@ const FEATURE_ACCESS_DEFAULTS = {
   banggusAI: { enabled: true, vipOnly: false, tier: 'all' }
 };
 // Fitur yang dapat dikontrol admin melalui panel akses fitur.
-const ADMIN_CONTROLLABLE_FEATURES = Object.keys(FEATURE_ACCESS_DEFAULTS);
+// Fitur yang SELALU terbuka untuk semua user (dihapus dari Kontrol Akses Fitur): tidak bisa diatur/dinonaktifkan admin.
+const ALWAYS_OPEN_FEATURES = ['announcement', 'request', 'contact', 'creator', 'apkDownload', 'banggusAI', 'cinema', 'orders', 'vipshop', 'chat', 'profile'];
+const ADMIN_CONTROLLABLE_FEATURES = Object.keys(FEATURE_ACCESS_DEFAULTS).filter(f => !ALWAYS_OPEN_FEATURES.includes(f));
 function resolveFeatureId(id) {
   const s = String(id || '').toLowerCase();
   return ADMIN_CONTROLLABLE_FEATURES.find(f => f.toLowerCase() === s) || null;
@@ -1897,11 +1899,18 @@ function normalizeAccessTier(v) { const t=String(v||'all').toLowerCase(); return
 // Creator aktif boleh memakai SEMUA fitur/API/model walau admin membatasi untuk Plus/Pro/VIP/User saja.
 // Pengecualian: fitur yang dinonaktifkan penuh ('disabled') tetap tertutup. Limit request creator tetap terpotong seperti biasa.
 function isCreatorActive(u) { return !!(u && u.isCreator && u.creatorActive); }
-function userMatchesAccessTier(userObj, requiredTier) { const tier=normalizeAccessTier(requiredTier); if(!userObj || userObj.isAdmin) return true; if(tier==='all') return true; if(tier==='disabled') return false; if(isCreatorActive(userObj)) return true; const actual=accountTierOf(userObj); if(tier==='vip') return actual==='plus'||actual==='vip'||actual==='pro'||!!userObj.isVipAccount; if(tier==='user') return actual==='user'; if(tier==='plus') return actual==='plus'||actual==='pro'; if(tier==='pro') return actual==='pro'; return false; }
+function userMatchesAccessTier(userObj, requiredTier) { const tier=normalizeAccessTier(requiredTier); if(!userObj || userObj.isAdmin) return true; if(tier==='all') return true; if(tier==='disabled') return false; if(isCreatorActive(userObj)) return true; const actual=accountTierOf(userObj); if(actual==='pro') return true; if(tier==='vip') return actual==='plus'||actual==='vip'||actual==='pro'||!!userObj.isVipAccount; if(tier==='user') return actual==='user'; if(tier==='plus') return actual==='plus'||actual==='pro'; if(tier==='pro') return actual==='pro'; return false; }
 // Tier berbayar yang bisa diatur admin lewat Kelola VIP (null = user biasa)
 const ADMIN_SETTABLE_TIERS = ['plus', 'pro', 'vip'];
 function normalizeAdminTier(v, fallback) { const t = String(v || '').toLowerCase().trim(); return ADMIN_SETTABLE_TIERS.includes(t) ? t : (fallback || 'vip'); }
 function adminVipTierOf(u) { if (!u) return null; const t = String(u.accountTier || '').toLowerCase(); if (ADMIN_SETTABLE_TIERS.includes(t)) return t; return u.isVipAccount ? 'vip' : null; }
+// Membeli paket yang lebih rendah tidak menurunkan tingkatan: VIP < Plus < Pro.
+const PAID_TIER_RANK = { vip: 1, plus: 2, pro: 3 };
+function resolvePurchasedTier(u, bought) {
+  const b = ['plus', 'pro', 'vip'].includes(bought) ? bought : 'vip';
+  const cur = adminVipTierOf(u);
+  return (cur && PAID_TIER_RANK[cur] > PAID_TIER_RANK[b]) ? cur : b;
+}
 function accessTierLabel(tier) { return ({all:'Semua User',user:'User saja',plus:'Plus saja',pro:'Pro saja',vip:'VIP saja',disabled:'Nonaktif'})[normalizeAccessTier(tier)] || 'Semua User'; }
 async function getCreatorRequestsFromDb() { const x=await get(child(ref(db),'creatorRequests')); return x.exists()?x.val():{}; }
 async function getCreatorWithdrawalsFromDb() { const x=await get(child(ref(db),'creatorWithdrawals')); return x.exists()?x.val():{}; }
@@ -2164,7 +2173,7 @@ async function activateVipFromTransaction(transactionId) {
     const requestLimit = Number(trx.vipRequestLimit || trx.vipDays || 0);
     targetUser.baseQuota = Number(targetUser.baseQuota || BASE_QUOTA) + Math.ceil(requestLimit / 10);
     targetUser.vipUntil = 0;
-    targetUser.accountTier = ['plus','pro','vip'].includes(trx.accountTier) ? trx.accountTier : 'vip';
+    targetUser.accountTier = resolvePurchasedTier(targetUser, trx.accountTier);
     targetUser.isVipAccount = targetUser.accountTier === 'vip';
     targetUser.requestLimit = Number(targetUser.requestLimit || 0) + requestLimit;
     await saveUserToDb(trx.username, targetUser);
@@ -3744,7 +3753,7 @@ const FEATURE_ROUTES = [
     api: ['/api/cinema/access', '/api/cinema/trending', '/api/cinema/search', '/api/cinema/title', '/api/cinema/season', '/api/cinema/stream'] },
   { id: 'orders', name: 'Orderan Saya', path: '/orderan', aliases: ['/orders', '/order'],
     api: ['/api/orders/my'] },
-  { id: 'creator', name: 'Panel Creator', path: '/creator', aliases: ['/panel-creator'], api: ['/api/creator/dashboard', '/api/creator/submit', '/api/creator/withdraw'] },
+  { id: 'creator', name: 'Daftar Menjadi Creator', path: '/creator', aliases: ['/panel-creator'], api: ['/api/creator/dashboard', '/api/creator/submit', '/api/creator/withdraw'] },
   { id: 'vipshop', name: 'Beli VIP', path: '/beli-vip', aliases: ['/vip', '/vipshop', '/vip-shop'],
     api: ['/api/vip-shop', '/api/transaction/my', '/api/qris/create', '/api/qris/status'] },
   { id: 'chat', name: 'Chat Global', path: '/chat-global', aliases: ['/chat'],
@@ -5002,10 +5011,13 @@ const htmlTemplate = `<!DOCTYPE html>
   .badge-warn { background:var(--warn-soft); color:var(--warn); border:1px solid rgba(251,191,36,0.25); }
   .badge-info { background:var(--info-soft); color:var(--info); border:1px solid rgba(96,165,250,0.25); }
   .badge-accent { background:var(--accent-soft); color:var(--accent-text); border:1px solid rgba(59,125,230,0.25); }
-  .badge-tier-vip { background:#fff3bf; color:#8a5a00; border:1px solid #f2c94c; }
-  .badge-tier-plus { background:#f1e7ff; color:#7136b5; border:1px solid #c49af5; }
-  .badge-tier-pro { background:#ffe3e3; color:#b42318; border:1px solid #f28b82; }
-  .badge-tier-creator { background:#dbeafe; color:#1756a9; border:1px solid #60a5fa; }
+  .badge-tier-vip { background:#facc15; color:#3b2a00; border:1px solid #eab308; font-weight:800; }
+  .badge-tier-plus { background:#9333ea; color:#ffffff; border:1px solid #a855f7; font-weight:800; }
+  .badge-tier-pro { background:#dc2626; color:#ffffff; border:1px solid #ef4444; font-weight:800; }
+  .badge-tier-creator { background:#2563eb; color:#ffffff; border:1px solid #3b82f6; font-weight:800; }
+  .tier-card { border-radius:11px; padding:11px 12px; border:1px solid var(--line); background:var(--bg-0); border-left-width:4px; display:flex; flex-direction:column; gap:6px; }
+  .tier-card-vip { border-left-color:#facc15; } .tier-card-plus { border-left-color:#a855f7; } .tier-card-pro { border-left-color:#ef4444; } .tier-card-creator { border-left-color:#3b82f6; }
+  .tier-card-text { font-size:11px; color:var(--text-1); line-height:1.55; }
   .badge-muted { background:var(--bg-2); color:var(--text-1); border:1px solid var(--line-2); }
   #nav-drawer { position:fixed; top:0; bottom:0; right:0; width:86%; max-width:340px; background:var(--bg-1); border-left:1px solid var(--line-2); z-index:50; transform:translateX(105%); transition:transform 0.25s cubic-bezier(0.32,0.72,0,1); display:flex; flex-direction:column; padding:16px; overflow-y:auto; }
   #nav-drawer.open { transform:translateX(0); }
@@ -5916,13 +5928,13 @@ const htmlTemplate = `<!DOCTYPE html>
         <div class="section-head" style="margin:0; color:var(--warn);"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M2 4l3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/></svg>Beli Paket</div>
         <button onclick="switchView('generator')" class="btn btn-ghost btn-xs">← Kembali</button>
       </div>
-      <div style="padding:13px; background:linear-gradient(135deg,var(--warn-soft),var(--accent-soft)); border:1px solid rgba(251,191,36,0.3); border-radius:11px;">
-        <div style="font-size:12px; font-weight:800; color:var(--warn); margin-bottom:9px;">Keuntungan Paket</div>
-        <div style="display:flex; flex-direction:column; gap:5px; font-size:11.5px; color:var(--text-1);">
-          <div>Generate AM premium terus menerus</div>
-          <div>Limit Request sesuai paket yang dibeli</div>
-          <div>Badge VIP eksklusif</div>
-        </div>
+      <div style="display:flex; flex-direction:column; gap:9px;">
+        <div class="section-head" style="color:var(--warn); margin:0;">Perbedaan Paket</div>
+        <div class="tier-card tier-card-vip"><div><span class="badge badge-tier-vip">VIP</span></div><div class="tier-card-text">Limit request sesuai paket yang dibeli. Bisa memakai fitur yang diatur admin untuk <b>Semua User</b> dan <b>VIP saja</b>. Tidak bisa memakai fitur <b>Plus saja</b> dan <b>Pro saja</b>.</div></div>
+        <div class="tier-card tier-card-plus"><div><span class="badge badge-tier-plus">PLUS</span></div><div class="tier-card-text">Limit request sesuai paket yang dibeli. Bisa memakai fitur untuk <b>Semua User</b>, <b>VIP saja</b>, dan <b>Plus saja</b>. Tidak bisa memakai fitur <b>Pro saja</b>.</div></div>
+        <div class="tier-card tier-card-pro"><div><span class="badge badge-tier-pro">PRO</span></div><div class="tier-card-text">Limit request sesuai paket yang dibeli. Bisa memakai <b>SEMUA fitur</b>, termasuk fitur <b>Pro saja</b>, sama seperti creator.</div></div>
+        <div class="tier-card tier-card-creator"><div><span class="badge badge-tier-creator">CREATOR</span></div><div class="tier-card-text">Bukan paket beli. Daftar lewat menu <b>Daftar Menjadi Creator</b> dengan mengirim video TikTok. Bisa memakai semua fitur, mendapat +300 limit request dan saldo Rp200 tiap video disetujui. Saldo bisa ditarik ke DANA atau ditukar ke limit request.</div></div>
+        <div style="font-size:10.5px; color:var(--text-2); line-height:1.6; padding:9px 11px; border:1px dashed var(--line-2); border-radius:9px;">Harga menentukan jumlah <b>Limit Request</b>, sedangkan tingkatan paket (VIP / Plus / Pro) menentukan <b>fitur yang terbuka</b>. Pilih tingkatan sesuai fitur yang Anda butuhkan. Jika Anda sudah punya tingkatan lebih tinggi, membeli paket yang lebih rendah hanya menambah limit request dan tidak menurunkan tingkatan Anda.</div>
       </div>
       <div>
         <div class="section-head" style="color:var(--warn);">Pilih Layanan</div>
@@ -6580,16 +6592,18 @@ const htmlTemplate = `<!DOCTYPE html>
       </div>
       <div id="creator-status-card" style="padding:12px;background:var(--bg-2);border:1px solid var(--line);border-radius:10px;">Memuat status creator...</div>
       <div id="creator-apply-box" style="display:flex;flex-direction:column;gap:8px;">
-        <div class="section-head">Daftar Creator</div><p style="font-size:11px;color:var(--text-2);">Kirim satu link video TikTok untuk ditinjau admin. Setiap video yang disetujui memberikan 300 limit request dan saldo Rp200.</p>
-        <input id="creator-video-url" class="inp" type="url" placeholder="https://www.tiktok.com/@username/video/...">
+        <div class="section-head">Daftar Creator</div><p style="font-size:11px;color:var(--text-2);">Kirim satu link video TikTok beserta username TikTok Anda untuk ditinjau admin. Setiap video yang disetujui memberikan 300 limit request dan saldo Rp200.</p>
+        <input id="creator-video-url" class="inp" type="url" placeholder="Link video TikTok (contoh: https://vt.tiktok.com/xxxx/)">
+        <input id="creator-tiktok-username" class="inp" placeholder="Username TikTok (contoh: @username)" autocomplete="off">
         <button class="btn" onclick="submitCreatorVideo()">Kirim untuk Ditinjau</button>
       </div>
       <div><div class="section-head">Riwayat Video</div><div id="creator-history-list" style="display:flex;flex-direction:column;gap:7px;">Belum ada riwayat.</div></div>
       <div id="creator-withdraw-box" class="hide" style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line);padding-top:12px;">
         <div class="section-head">Tarik Saldo ke DANA</div><div id="creator-balance" style="font-weight:800;">Saldo: Rp0</div>
-        <div style="font-size:10px;color:var(--text-2);line-height:1.5;">Metode penarikan otomatis: DANA. Proses penarikan membutuhkan waktu 24 jam hingga 3 hari.</div>
+        <div style="font-size:11px;color:var(--text-1);line-height:1.55;padding:9px 11px;border:1px solid rgba(251,191,36,.35);background:var(--warn-soft);border-radius:9px;">Penarikan diproses dalam <b>24 jam hingga 3 hari</b>. Saldo ditahan sampai admin selesai memproses; jika ditolak, saldo dikembalikan otomatis.</div>
+        <input class="inp" value="Tujuan penarikan: DANA" readonly style="opacity:.85;">
         <input id="creator-dana-number" class="inp" inputmode="numeric" placeholder="Nomor e-wallet DANA">
-        <input id="creator-dana-name" class="inp" placeholder="Atas nama akun DANA">
+        <input id="creator-dana-name" class="inp" placeholder="Atas nama DANA">
         <input id="creator-withdraw-amount" class="inp" type="number" min="2000" max="10000" step="1000" placeholder="Jumlah penarikan (Rp2.000–Rp10.000)">
         <button class="btn" onclick="submitCreatorWithdrawal()">Ajukan Penarikan DANA</button>
         <div class="section-head" style="margin-top:8px;">Penukaran saldo menjadi Limit Request</div>
@@ -6810,7 +6824,7 @@ const htmlTemplate = `<!DOCTYPE html>
       </div>
       <div style="padding:11px;background:linear-gradient(135deg,rgba(16,185,129,.12),var(--bg-0));border:1px solid rgba(16,185,129,.3);border-radius:9px;">
         <div class="section-head" style="color:#34d399;margin-top:0;">Pendaftaran Creator (Menunggu ACC)</div>
-        <div style="font-size:10.5px;color:var(--text-2);margin:6px 0 9px;line-height:1.55;">Setujui video creator untuk memberi +300 limit request dan saldo Rp200. Tolak berarti user menunggu satu minggu sebelum mendaftar ulang.</div>
+        <div style="font-size:10.5px;color:var(--text-2);margin:6px 0 9px;line-height:1.55;">Tekan Proses saat video sedang dicek, ACC untuk memberi +300 limit request dan saldo Rp200, atau Tolak (user menunggu satu minggu sebelum mendaftar ulang).</div>
         <div id="admin-creator-requests" style="display:flex;flex-direction:column;gap:8px;">Memuat...</div>
       </div>
       <div style="padding:11px;background:var(--bg-0);border:1px solid var(--line-2);border-radius:9px;">
@@ -6828,7 +6842,7 @@ const htmlTemplate = `<!DOCTYPE html>
         </div>
       </div>
       <div style="padding:11px;background:linear-gradient(135deg,var(--warn-soft),var(--bg-0));border:1px solid rgba(251,191,36,.3);border-radius:9px;">
-        <div style="font-size:10.5px;color:var(--text-2);margin-bottom:9px;line-height:1.55;">ACC penarikan saldo creator ke DANA. Estimasi proses 24 jam–3 hari. Jika ditolak, saldo dikembalikan otomatis ke saldo creator.</div>
+        <div style="font-size:10.5px;color:var(--text-2);margin-bottom:9px;line-height:1.55;">Antrian penarikan saldo creator. Tujuan selalu DANA. Atur status Diproses, Sukses, atau Tolak. Estimasi proses 24 jam hingga 3 hari. Jika ditolak, saldo dikembalikan otomatis ke saldo creator.</div>
         <div id="admin-creator-withdrawals" style="display:flex;flex-direction:column;gap:8px;">Memuat...</div>
       </div>
     </div>
@@ -8910,9 +8924,9 @@ function isFeatureVipLocked(featureId) {
   var t = f.tier || (f.vipOnly ? 'vip' : 'all');
   if (t === 'all') return false;
   if (t === 'disabled') return true;
-  if (viewerAccountTier === 'creator') return false; // creator aktif bisa memakai semua fitur (kecuali yang dinonaktifkan)
-  if (t === 'vip') return !(viewerAccountTier === 'vip' || viewerIsVip);
-  return viewerAccountTier !== t;
+  if (viewerAccountTier === 'creator' || viewerAccountTier === 'pro') return false; // creator & Pro bisa memakai semua fitur (kecuali yang dinonaktifkan)
+  if (t === 'vip') return !(viewerAccountTier === 'vip' || viewerAccountTier === 'plus' || viewerIsVip);
+  return viewerAccountTier !== t; // plus: hanya Plus; pro: terkunci untuk selain Pro
 }
 
 function getFallbackView() {
@@ -8959,10 +8973,10 @@ async function loadAdminFeatureAccess() {
   try {
     const res = await fetch('/api/admin/feature-access?username=' + encodeURIComponent(loggedInUsername) + '&token=' + encodeURIComponent(localStorage.getItem('authToken') || ''));
     const data = await res.json(); if (!data.success) throw new Error(data.message || 'Gagal');
-    const names = { generator:'Alight Motion Premium',hdfoto:'HD Foto',fotolive:'Foto Live',capcutPro:'CapCut Pro',svgToXml:'SVG ke XML Alight Motion',imgToXml:'Gambar ke XML Alight Motion',instagramLikes:'Suntik Sosmed',channelVote:'Vote Saluran',whatsappReact:'React WhatsApp',netflixPremium:'Netflix Premium',viuPremium:'VIU Premium',cinema:'Nonton Film',orders:'Orderan Saya',vipshop:'Beli Paket',chat:'Chat Global',profile:'Profil Akun',announcement:'Pengumuman',request:'Request Fitur',contact:'Hubungi Kami',restApi:'REST API',creator:'Panel Creator',apkDownload:'Download APK Resmi',banggusAI:'Banggus AI'};
+    const names = { generator:'Alight Motion Premium',hdfoto:'HD Foto',fotolive:'Foto Live',capcutPro:'CapCut Pro',svgToXml:'SVG ke XML Alight Motion',imgToXml:'Gambar ke XML Alight Motion',instagramLikes:'Suntik Sosmed',channelVote:'Vote Saluran',whatsappReact:'React WhatsApp',netflixPremium:'Netflix Premium',viuPremium:'VIU Premium',cinema:'Nonton Film',orders:'Orderan Saya',vipshop:'Beli Paket',chat:'Chat Global',profile:'Profil Akun',announcement:'Pengumuman',request:'Request Fitur',contact:'Hubungi Kami',restApi:'REST API',creator:'Daftar Menjadi Creator',apkDownload:'Download APK Resmi',banggusAI:'Banggus AI'};
     const ids = Object.keys(data.features || {});
     const opts = [['all','Semua User'],['vip','VIP saja'],['plus','Plus saja'],['pro','Pro saja'],['disabled','Nonaktifkan']];
-    box.innerHTML = ids.map(id => { const f=data.features[id]||{}; const tier=(f.tier||(f.vipOnly?'vip':'all')); return '<div style="padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center;"><b>'+escapeHtml(names[id]||id)+'</b><span class="badge '+(tier==='disabled'?'badge-err': 'badge-ok')+'">'+escapeHtml(opts.find(x=>x[0]===tier)?.[1]||'Semua User')+'</span></div><select class="inp" style="margin-top:8px;" data-feature-tier="'+escapeHtml(id)+'">'+opts.map(o=>'<option value="'+o[0]+'" '+(tier===o[0]?'selected':'')+'>'+o[1]+'</option>').join('')+'</select><button class="btn btn-sm" style="width:100%;margin-top:6px;" onclick="saveFeatureAccessFromSelect(\\''+id+'\\')">Simpan Pengaturan</button></div>'; }).join('');
+    box.innerHTML = ids.map(id => { const f=data.features[id]||{}; const tier=(f.tier||(f.vipOnly?'vip':'all')); return '<div style="padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center;"><b>'+escapeHtml(names[id]||id)+'</b><span class="badge '+tierBadgeClass(tier)+'">'+escapeHtml(opts.find(x=>x[0]===tier)?.[1]||'Semua User')+'</span></div><select class="inp" style="margin-top:8px;" data-feature-tier="'+escapeHtml(id)+'">'+opts.map(o=>'<option value="'+o[0]+'" '+(tier===o[0]?'selected':'')+'>'+o[1]+'</option>').join('')+'</select><button class="btn btn-sm" style="width:100%;margin-top:6px;" onclick="saveFeatureAccessFromSelect(\\''+id+'\\')">Simpan Pengaturan</button></div>'; }).join('');
   } catch(e) { box.innerHTML='<div style="font-size:11px;color:var(--err);">'+escapeHtml(e.message||'Gagal memuat pengaturan.')+'</div>'; }
 }
 async function saveFeatureAccessFromSelect(featureId){const el=document.querySelector('[data-feature-tier="'+featureId+'"]');if(el)await saveFeatureAccess(featureId,el.value);}
@@ -8974,6 +8988,12 @@ async function saveFeatureAccess(featureId, tierOrEnabled, vipOnly, regularOnly)
     showToast('Pengaturan fitur disimpan', 'success'); loadAdminFeatureAccess(); refreshFeatureVisibility();
   } catch (e) { showToast(e.message || 'Gagal', 'error'); }
 }
+function tierBadgeClass(t){return ({vip:'badge-tier-vip',plus:'badge-tier-plus',pro:'badge-tier-pro',creator:'badge-tier-creator',disabled:'badge-err'})[t]||'badge-ok';}
+function tierTextColor(t){return ({vip:'#facc15',plus:'#a855f7',pro:'#ef4444',creator:'#3b82f6'})[t]||'';}
+function tierInfoFor(t){t=String(t||'vip').toLowerCase();var m={
+ vip:{label:'VIP',color:'#facc15',badge:'badge-tier-vip',text:'Fitur Semua User dan VIP saja. Tidak bisa fitur Plus saja dan Pro saja.'},
+ plus:{label:'PLUS',color:'#a855f7',badge:'badge-tier-plus',text:'Fitur Semua User, VIP saja, dan Plus saja. Tidak bisa fitur Pro saja.'},
+ pro:{label:'PRO',color:'#ef4444',badge:'badge-tier-pro',text:'SEMUA fitur, termasuk Pro saja, sama seperti creator.'}};return m[t]||m.vip;}
 function normalizeClientAccessTier(t){return ['all','vip','plus','pro','disabled'].includes(String(t))?String(t):'all';}
 
 async function loadAdminApiAccess() {
@@ -10712,10 +10732,12 @@ function applySession(data) {
   const roleBadge = document.getElementById('role-badge');
   if (data.isAdmin) { roleBadge.className = 'badge badge-warn'; roleBadge.innerText = 'Admin'; document.getElementById('nav-admin-btn').classList.remove('hide'); document.getElementById('nav-analytics-btn').classList.remove('hide'); document.getElementById('nav-access-btn').classList.remove('hide'); document.getElementById('nav-creators-btn').classList.remove('hide'); document.getElementById('nav-withdrawals-btn').classList.remove('hide'); }
   else if (data.isCreator) { roleBadge.className = 'badge badge-tier-creator'; roleBadge.innerText = 'Creator'; }
-  else if (data.accountTier === 'vip' || data.isVip) { roleBadge.className = 'badge badge-tier-vip'; roleBadge.innerText = 'VIP'; }
-  else if (data.accountTier === 'plus') { roleBadge.className = 'badge badge-tier-plus'; roleBadge.innerText = 'PLUS'; }
   else if (data.accountTier === 'pro') { roleBadge.className = 'badge badge-tier-pro'; roleBadge.innerText = 'PRO'; }
+  else if (data.accountTier === 'plus') { roleBadge.className = 'badge badge-tier-plus'; roleBadge.innerText = 'PLUS'; }
+  else if (data.accountTier === 'vip' || data.isVip) { roleBadge.className = 'badge badge-tier-vip'; roleBadge.innerText = 'VIP'; }
   else { roleBadge.className = 'badge badge-muted'; roleBadge.innerText = 'User'; }
+  { const _rt = data.isAdmin ? 'admin' : (data.isCreator ? 'creator' : (data.accountTier === 'pro' ? 'pro' : (data.accountTier === 'plus' ? 'plus' : ((data.accountTier === 'vip' || data.isVip) ? 'vip' : 'user'))));
+    ['drawer-role', 'profile-role'].forEach(function(i) { var e = document.getElementById(i); if (e) { e.style.color = tierTextColor(_rt); e.style.fontWeight = '800'; } }); }
   refreshFeatureVisibility().then(function() { try { applyFeatureRoute(); } catch (e) {} }, function() { try { applyFeatureRoute(); } catch (e) {} });
   startFeatureVisibilityPolling();
   maybeShowChannelPrompt('login');
@@ -10740,19 +10762,34 @@ async function creatorApi(path,body){
  const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:undefined,body:body?JSON.stringify(payload):undefined});
  const d=await r.json();if(!d.success)throw new Error(d.message||'Permintaan gagal');return d;
 }
+function crStatusLabel(s){return ({pending:'Menunggu',processing:'Diproses',approved:'Disetujui',success:'Sukses',paid:'Sukses',rejected:'Ditolak'})[s]||String(s||'-');}
+function crStatusColor(s){return ({pending:'#facc15',processing:'#60a5fa',approved:'#4ade80',success:'#4ade80',paid:'#4ade80',rejected:'#f87171'})[s]||'#9ca3af';}
+function crStatusBadge(s){var c=crStatusColor(s);return '<span style="font-size:10px;font-weight:800;padding:2px 9px;border-radius:999px;border:1px solid '+c+';color:'+c+';white-space:nowrap;">'+escapeHtml(crStatusLabel(s))+'</span>';}
+function crMoney(n){return 'Rp'+Number(n||0).toLocaleString('id-ID');}
+function crDate(t){return t?new Date(t).toLocaleString('id-ID'):'-';}
+function crSafeUrl(u){u=String(u||'');return (u.indexOf('http://')===0||u.indexOf('https://')===0)?u:'#';}
+function crRow(l,v){return '<div style="display:flex;justify-content:space-between;gap:8px;font-size:11px;padding:2px 0;align-items:center;"><span style="color:var(--text-2);">'+l+'</span><b style="text-align:right;word-break:break-all;">'+v+'</b></div>';}
 async function loadCreatorDashboard(){
- if(!loggedInUsername)return;const box=document.getElementById('creator-status-card');if(box)box.textContent='Memuat status creator...';
+ if(!loggedInUsername)return;
+ var box=document.getElementById('creator-status-card');if(box)box.textContent='Memuat status creator...';
  try{
-  const d=await creatorApi('/api/creator/dashboard?username='+encodeURIComponent(loggedInUsername)+'&token='+encodeURIComponent(localStorage.getItem('authToken')||''));
-  if(box)box.innerHTML='<b>Status: '+(d.isCreator?'Creator Aktif':'Belum menjadi creator')+'</b><div style="font-size:11px;color:var(--text-2);margin-top:5px;">Saldo: Rp'+Number(d.balance||0).toLocaleString('id-ID')+' • '+(d.canSubmit?'Dapat mengirim video':d.cooldownUntil>Date.now()?'Dapat mendaftar kembali '+new Date(d.cooldownUntil).toLocaleString('id-ID'):'Menunggu tinjauan video sebelumnya')+'</div>';
-  const apply=document.getElementById('creator-apply-box');if(apply)apply.classList.toggle('hide',!d.canSubmit);
-  const hist=document.getElementById('creator-history-list');if(hist)hist.innerHTML=(d.history||[]).map(x=>'<div style="padding:9px;border:1px solid var(--line);border-radius:8px;"><a href="'+escapeHtml(x.url)+'" target="_blank" rel="noopener" style="word-break:break-all;">'+escapeHtml(x.url)+'</a><div style="font-size:10px;margin-top:5px;">'+escapeHtml(x.status)+' • '+escapeHtml(x.tiktokUsername||'')+' • '+new Date(x.createdAt).toLocaleString('id-ID')+(x.status==='approved'?' • +300 request • +Rp200':'')+'</div></div>').join('')||'Belum ada riwayat.';
-  const wb=document.getElementById('creator-withdraw-box');if(wb)wb.classList.toggle('hide',!d.isCreator);
-  const bal=document.getElementById('creator-balance');if(bal)bal.textContent='Saldo: Rp'+Number(d.balance||0).toLocaleString('id-ID');
-  const wh=document.getElementById('creator-withdraw-history');if(wh)wh.innerHTML=(d.withdrawals||[]).map(x=>'<div style="font-size:10px;padding:7px;border:1px solid var(--line);border-radius:7px;">Rp'+Number(x.amount).toLocaleString('id-ID')+' • DANA • '+escapeHtml(({pending:'Menunggu',processing:'Diproses',success:'Sukses',paid:'Sukses',rejected:'Ditolak'})[x.status]||x.status)+'</div>').join('');
+  var d=await creatorApi('/api/creator/dashboard?username='+encodeURIComponent(loggedInUsername)+'&token='+encodeURIComponent(localStorage.getItem('authToken')||''));
+  var info;
+  if(d.isCreator)info=d.canSubmit?'Dapat mengirim video baru':'Video sedang ditinjau admin';
+  else if(!d.canSubmit&&d.cooldownUntil>Date.now())info='Dapat mendaftar kembali '+crDate(d.cooldownUntil);
+  else if(!d.canSubmit)info='Pendaftaran sedang ditinjau admin';
+  else info='Belum menjadi creator';
+  if(box)box.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><b>Status Creator</b><span class="badge '+(d.isCreator?'badge-tier-creator':'badge-muted')+'">'+(d.isCreator?'CREATOR':'Belum')+'</span></div><div style="font-size:11px;color:var(--text-2);margin-top:6px;">Saldo: '+crMoney(d.balance)+' - '+escapeHtml(info)+'</div>';
+  var apply=document.getElementById('creator-apply-box');if(apply)apply.classList.toggle('hide',!d.canSubmit);
+  var hist=document.getElementById('creator-history-list');
+  if(hist)hist.innerHTML=(d.history||[]).map(function(x){return '<div style="padding:9px;border:1px solid var(--line);border-radius:8px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;"><span style="font-size:11px;font-weight:700;">'+escapeHtml(x.tiktokUsername||'-')+'</span>'+crStatusBadge(x.status)+'</div><a href="'+escapeHtml(crSafeUrl(x.url))+'" target="_blank" rel="noopener" style="word-break:break-all;font-size:11px;">'+escapeHtml(x.url)+'</a><div style="font-size:10px;margin-top:5px;color:var(--text-2);">'+crDate(x.createdAt)+(x.status==='approved'?' - +300 request - +Rp200':'')+'</div></div>';}).join('')||'Belum ada riwayat.';
+  var wb=document.getElementById('creator-withdraw-box');if(wb)wb.classList.toggle('hide',!d.isCreator);
+  var bal=document.getElementById('creator-balance');if(bal)bal.textContent='Saldo: '+crMoney(d.balance);
+  var wh=document.getElementById('creator-withdraw-history');
+  if(wh)wh.innerHTML=(d.withdrawals||[]).map(function(x){var wait=(x.status==='pending'||x.status==='processing')?'<div style="font-size:10px;color:var(--text-2);margin-top:3px;">Diproses 24 jam hingga 3 hari</div>':(x.status==='rejected'?'<div style="font-size:10px;color:var(--text-2);margin-top:3px;">Saldo dikembalikan</div>':'');return '<div style="font-size:11px;padding:8px;border:1px solid var(--line);border-radius:7px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><b>'+crMoney(x.amount)+' - DANA</b>'+crStatusBadge(x.status)+'</div><div style="font-size:10px;color:var(--text-2);margin-top:3px;">'+escapeHtml(x.danaNumber||'')+' a.n. '+escapeHtml(x.danaName||'')+' - '+crDate(x.createdAt)+'</div>'+wait+'</div>';}).join('');
  }catch(e){if(box)box.textContent=e.message;}
 }
-async function submitCreatorVideo(){const url=(document.getElementById('creator-video-url').value||'').trim();if(!url)return showToast('Masukkan link video TikTok.','error');try{const d=await creatorApi('/api/creator/submit',{url});showToast(d.message,'success');document.getElementById('creator-video-url').value='';loadCreatorDashboard();}catch(e){showToast(e.message,'error');}}
+async function submitCreatorVideo(){var url=(document.getElementById('creator-video-url').value||'').trim();var tt=(document.getElementById('creator-tiktok-username').value||'').trim();if(!url)return showToast('Masukkan link video TikTok.','error');try{var d=await creatorApi('/api/creator/submit',{url:url,tiktokUsername:tt});showToast(d.message,'success');document.getElementById('creator-video-url').value='';document.getElementById('creator-tiktok-username').value='';loadCreatorDashboard();}catch(e){showToast(e.message,'error');}}
 async function convertCreatorBalance(){
  const amount=Number(document.getElementById('creator-convert-amount').value);
  if(!Number.isSafeInteger(amount)||amount<200||(amount!==200&&amount%10!==0))return showToast('Minimal penukaran Rp200. Nominal selain Rp200 harus kelipatan Rp10.','error');
@@ -10761,19 +10798,60 @@ async function convertCreatorBalance(){
 }
 async function submitCreatorWithdrawal(){const danaNumber=document.getElementById('creator-dana-number').value.trim(),danaName=document.getElementById('creator-dana-name').value.trim(),amount=Number(document.getElementById('creator-withdraw-amount').value);try{const d=await creatorApi('/api/creator/withdraw',{danaNumber,danaName,amount});showToast(d.message,'success');loadCreatorDashboard();}catch(e){showToast(e.message,'error');}}
 async function loadAdminCreatorsPage(){
- if(!isAdminUser)return;const rb=document.getElementById('admin-creator-requests'),cb=document.getElementById('admin-active-creators');
- try{const d=await creatorApi('/api/admin/creator/list?username='+encodeURIComponent(loggedInUsername)+'&token='+encodeURIComponent(localStorage.getItem('authToken')||''));
-  if(rb)rb.innerHTML=(d.requests||[]).map(x=>'<div style="padding:9px;border:1px solid var(--line);border-radius:8px;"><b>'+escapeHtml(x.username)+'</b> • '+escapeHtml(x.status)+'<div style="word-break:break-all;font-size:10px;margin:5px 0;"><a href="'+escapeHtml(x.url)+'" target="_blank" rel="noopener">'+escapeHtml(x.url)+'</a></div>'+(x.status==='pending'?'<div style="display:flex;gap:6px;"><button class="btn btn-sm" onclick="reviewCreatorRequest(\\''+x.id+'\\',\\'approve\\')">ACC</button><button class="btn btn-err btn-sm" onclick="reviewCreatorRequest(\\''+x.id+'\\',\\'reject\\')">Tolak</button></div>':'')+'</div>').join('')||'Tidak ada pendaftaran.';
-  if(cb)cb.innerHTML=(d.creators||[]).map(x=>'<div style="display:flex;justify-content:space-between;gap:6px;align-items:center;padding:7px;border:1px solid var(--line);border-radius:7px;"><span>'+escapeHtml(x.username)+' • Rp'+Number(x.balance).toLocaleString('id-ID')+'</span><button class="btn btn-err btn-xs" onclick="revokeCreator(\\''+x.username+'\\')">Cabut</button></div>').join('')||'Tidak ada creator aktif.';
+ if(!isAdminUser)return;var rb=document.getElementById('admin-creator-requests'),cb=document.getElementById('admin-active-creators');
+ try{var d=await creatorApi('/api/admin/creator/list?username='+encodeURIComponent(loggedInUsername)+'&token='+encodeURIComponent(localStorage.getItem('authToken')||''));
+  var all=(d.requests||[]).slice();
+  var act=all.filter(function(x){return x.status==='pending'||x.status==='processing';}).sort(function(a,b){return (a.createdAt||0)-(b.createdAt||0);});
+  var done=all.filter(function(x){return x.status!=='pending'&&x.status!=='processing';}).sort(function(a,b){return (b.createdAt||0)-(a.createdAt||0);});
+  var card=function(x,n){var id=escapeHtml(x.id);
+   var h='<div style="padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--bg-0);">';
+   h+='<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><b>'+(n?'#'+n+' ':'')+escapeHtml(x.username)+'</b>'+crStatusBadge(x.status)+'</div>';
+   h+='<div style="font-size:10.5px;color:var(--text-2);margin-top:4px;">Username TikTok: <b style="color:var(--text-1);">'+escapeHtml(x.tiktokUsername||'-')+'</b> - '+crDate(x.createdAt)+'</div>';
+   h+='<div style="word-break:break-all;font-size:11px;margin:6px 0;"><a href="'+escapeHtml(crSafeUrl(x.url))+'" target="_blank" rel="noopener">'+escapeHtml(x.url)+'</a></div>';
+   if(n){h+='<div style="display:flex;gap:6px;flex-wrap:wrap;">'+(x.status==='pending'?'<button class="btn btn-info btn-sm" data-cr-act="req-processing" data-cr-id="'+id+'">Proses</button>':'')+'<button class="btn btn-sm" data-cr-act="req-approve" data-cr-id="'+id+'">ACC</button><button class="btn btn-err btn-sm" data-cr-act="req-reject" data-cr-id="'+id+'">Tolak</button></div>';}
+   return h+'</div>';};
+  var html='';
+  if(act.length)html+=act.map(function(x,i){return card(x,i+1);}).join('');
+  if(done.length)html+='<div class="section-head" style="margin:8px 0 0;">Riwayat</div>'+done.map(function(x){return card(x,0);}).join('');
+  if(rb)rb.innerHTML=html||'Tidak ada pendaftaran.';
+  if(cb)cb.innerHTML=(d.creators||[]).map(function(x){return '<div style="display:flex;justify-content:space-between;gap:6px;align-items:center;padding:7px;border:1px solid var(--line);border-radius:7px;"><span><span class="badge badge-tier-creator">CREATOR</span> '+escapeHtml(x.username)+' - '+crMoney(x.balance)+'</span><button class="btn btn-err btn-xs" data-cr-act="revoke" data-cr-user="'+escapeHtml(x.username)+'">Cabut</button></div>';}).join('')||'Tidak ada creator aktif.';
  }catch(e){if(rb)rb.textContent=e.message;if(cb)cb.textContent=e.message;}
 }
 async function loadAdminWithdrawalsPage(){
- if(!isAdminUser)return;const wb=document.getElementById('admin-creator-withdrawals');
- try{const d=await creatorApi('/api/admin/creator/list?username='+encodeURIComponent(loggedInUsername)+'&token='+encodeURIComponent(localStorage.getItem('authToken')||''));
-  if(wb)wb.innerHTML=(d.withdrawals||[]).map(x=>'<div style="padding:9px;border:1px solid var(--line);border-radius:8px;"><b>'+escapeHtml(x.username)+'</b> • Rp'+Number(x.amount).toLocaleString('id-ID')+'<div style="font-size:10px;">DANA '+escapeHtml(x.danaNumber)+' • '+escapeHtml(x.danaName)+' • '+escapeHtml(x.status)+'</div>'+(['pending','processing'].includes(x.status)?'<div style="font-size:10px;color:var(--text-2);margin-top:5px;">Estimasi proses 24 jam hingga 3 hari • Metode: DANA</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:5px;">'+(x.status==='pending'?'<button class="btn btn-sm" onclick="reviewCreatorWithdrawal(\\''+x.id+'\\',\\'processing\\')">Diproses</button>':'')+'<button class="btn btn-sm" onclick="reviewCreatorWithdrawal(\\''+x.id+'\\',\\'approve\\')">Sukses</button><button class="btn btn-err btn-sm" onclick="reviewCreatorWithdrawal(\\''+x.id+'\\',\\'reject\\')">Tolak</button></div>':'')+'</div>').join('')||'Tidak ada penarikan.';
+ if(!isAdminUser)return;var wb=document.getElementById('admin-creator-withdrawals');
+ try{var d=await creatorApi('/api/admin/creator/list?username='+encodeURIComponent(loggedInUsername)+'&token='+encodeURIComponent(localStorage.getItem('authToken')||''));
+  var all=(d.withdrawals||[]).slice();
+  var act=all.filter(function(x){return x.status==='pending'||x.status==='processing';}).sort(function(a,b){return (a.createdAt||0)-(b.createdAt||0);});
+  var done=all.filter(function(x){return x.status!=='pending'&&x.status!=='processing';}).sort(function(a,b){return (b.createdAt||0)-(a.createdAt||0);});
+  var card=function(x,n){var id=escapeHtml(x.id);
+   var h='<div style="padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--bg-0);">';
+   h+='<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:5px;"><b>'+(n?'Antrian #'+n+' - ':'')+escapeHtml(x.username)+'</b>'+crStatusBadge(x.status)+'</div>';
+   h+=crRow('Jumlah penarikan',crMoney(x.amount));
+   h+=crRow('Tujuan penarikan','DANA (otomatis)');
+   h+=crRow('Nomor e-wallet DANA',escapeHtml(x.danaNumber||'-')+' <button class="btn btn-ghost btn-xs" data-cr-act="copy" data-cr-text="'+escapeHtml(x.danaNumber||'')+'">Salin</button>');
+   h+=crRow('Atas nama DANA',escapeHtml(x.danaName||'-'));
+   h+=crRow('Diajukan',crDate(x.createdAt));
+   if(n){h+='<div style="font-size:10px;color:var(--text-2);margin-top:5px;">Estimasi proses 24 jam hingga 3 hari</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;">'+(x.status==='pending'?'<button class="btn btn-info btn-sm" data-cr-act="wd-processing" data-cr-id="'+id+'">Diproses</button>':'')+'<button class="btn btn-sm" data-cr-act="wd-approve" data-cr-id="'+id+'">Sukses</button><button class="btn btn-err btn-sm" data-cr-act="wd-reject" data-cr-id="'+id+'">Tolak</button></div>';}
+   return h+'</div>';};
+  var html='';
+  if(act.length)html+='<div class="section-head" style="margin:0;">Antrian Penarikan ('+act.length+')</div>'+act.map(function(x,i){return card(x,i+1);}).join('');
+  if(done.length)html+='<div class="section-head" style="margin:8px 0 0;">Riwayat</div>'+done.map(function(x){return card(x,0);}).join('');
+  if(wb)wb.innerHTML=html||'Tidak ada penarikan.';
  }catch(e){if(wb)wb.textContent=e.message;}
 }
 async function loadAdminCreatorPanel(){await loadAdminCreatorsPage();await loadAdminWithdrawalsPage();}
+document.addEventListener('click',function(ev){
+ var b=ev.target&&ev.target.closest?ev.target.closest('[data-cr-act]'):null;if(!b)return;
+ var act=b.getAttribute('data-cr-act'),id=b.getAttribute('data-cr-id')||'';
+ if(act==='req-processing')reviewCreatorRequest(id,'processing');
+ else if(act==='req-approve')reviewCreatorRequest(id,'approve');
+ else if(act==='req-reject')reviewCreatorRequest(id,'reject');
+ else if(act==='wd-processing')reviewCreatorWithdrawal(id,'processing');
+ else if(act==='wd-approve')reviewCreatorWithdrawal(id,'approve');
+ else if(act==='wd-reject')reviewCreatorWithdrawal(id,'reject');
+ else if(act==='revoke')revokeCreator(b.getAttribute('data-cr-user')||'');
+ else if(act==='copy'){var t=b.getAttribute('data-cr-text')||'';if(navigator.clipboard&&t)navigator.clipboard.writeText(t).then(function(){showToast('Nomor disalin','success');});}
+});
 async function reviewCreatorRequest(id,decision){try{const d=await creatorApi('/api/admin/creator/review',{id,decision});showToast(d.message,'success');loadAdminCreatorsPage();}catch(e){showToast(e.message,'error');}}
 async function revokeCreator(targetUser){if(!confirm('Cabut status creator '+targetUser+'?'))return;try{const d=await creatorApi('/api/admin/creator/revoke',{targetUser});showToast(d.message,'success');loadAdminCreatorsPage();}catch(e){showToast(e.message,'error');}}
 async function reviewCreatorWithdrawal(id,decision){try{const d=await creatorApi('/api/admin/creator/withdraw-review',{id,decision});showToast(d.message,'success');loadAdminWithdrawalsPage();}catch(e){showToast(e.message,'error');}}
@@ -10853,7 +10931,8 @@ async function loadVipShopItems() {
       cachedVipShopItems = items;
       container.innerHTML = items.map(([id, item]) => {
         const priceFormatted = 'Rp ' + Number(item.price).toLocaleString('id-ID');
-        return '<div class="shop-item" onclick="selectVipItem(\\'' + escapeHtml(id) + '\\')"><div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:7px;"><div style="display:flex; align-items:center; gap:10px;"><div style="width:34px; height:34px; border-radius:9px; background:var(--warn-soft); display:flex; align-items:center; justify-content:center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--warn)" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></div><div><div style="font-weight:700; font-size:13px;">' + escapeHtml(item.name) + '</div><div style="font-size:10.5px; color:var(--warn);">' + (item.requestLimit || item.days) + ' request</div></div></div><div class="mono" style="font-size:14px; font-weight:800; color:var(--warn);">' + priceFormatted + '</div></div><button class="btn btn-warn btn-sm" style="width:100%;">Pilih & Bayar</button></div>';
+        const ti = tierInfoFor(item.tier);
+        return '<div class="shop-item" style="border-left:4px solid ' + ti.color + ';" onclick="selectVipItem(\\'' + escapeHtml(id) + '\\')"><div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:7px; gap:8px;"><div><div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;"><div style="font-weight:700; font-size:13px;">' + escapeHtml(item.name) + '</div><span class="badge ' + ti.badge + '">' + ti.label + '</span></div><div style="font-size:10.5px; color:var(--text-2); margin-top:3px;">' + (item.requestLimit || item.days) + ' request</div></div><div class="mono" style="font-size:14px; font-weight:800; color:' + ti.color + ';">' + priceFormatted + '</div></div><div style="font-size:10.5px; color:var(--text-2); line-height:1.5; margin-bottom:8px;">' + ti.text + '</div><button class="btn btn-warn btn-sm" style="width:100%;">Pilih & Bayar</button></div>';
       }).join('');
     } else container.innerHTML = '<p style="font-size:11px; color:var(--text-2); text-align:center; padding:12px; font-style:italic;">Belum ada</p>';
   } catch(e) { container.innerHTML = '<p style="font-size:11px; color:var(--err); text-align:center; padding:12px;">Gagal</p>'; }
@@ -10867,7 +10946,7 @@ function selectVipItem(itemId) {
   document.getElementById('selected-vip-price').value = data.price;
   document.getElementById('selected-vip-days').value = data.requestLimit || data.days;
   document.getElementById('selected-vip-name').value = data.name;
-  document.getElementById('selected-vip-display').innerText = data.name + ' (' + (data.requestLimit || data.days) + ' request)';
+  document.getElementById('selected-vip-display').innerText = data.name + ' (' + (data.requestLimit || data.days) + ' request) - Paket ' + tierInfoFor(data.tier).label;
   document.getElementById('selected-vip-price-display').innerText = 'Rp ' + Number(data.price).toLocaleString('id-ID');
   document.getElementById('vip-purchase-form').classList.remove('hide');
   document.getElementById('vip-purchase-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -14625,7 +14704,9 @@ const server = http.createServer(async (req, res) => {
       if (!(await validateSessionToken(username, token))) return jsonResponse(res, 401, { success:false, message:'Sesi tidak valid.' });
       const adminObj = await getUserFromDb(username);
       if (!adminObj || !adminObj.isAdmin) return jsonResponse(res, 403, { success:false, message:'Akses ditolak!' });
-      jsonResponse(res, 200, { success:true, features: await getFeatureAccessFromDb(), accountTier: accountTierOf(adminObj) });
+      const faAll = await getFeatureAccessFromDb(); const faOnly = {};
+      ADMIN_CONTROLLABLE_FEATURES.forEach(id => { faOnly[id] = faAll[id]; });
+      jsonResponse(res, 200, { success:true, features: faOnly, accountTier: accountTierOf(adminObj) });
 
     } else if (parsedUrl.pathname === '/api/admin/feature-access' && req.method === 'POST') {
       const body = await readBody(req);
@@ -15871,7 +15952,7 @@ const server = http.createServer(async (req, res) => {
       await saveTransactionToDb(transactionId, trx);
       if (status === 'success') {
         const targetUser = await getUserFromDb(trx.username);
-        if (targetUser) { const limit = Number(trx.vipRequestLimit || trx.vipDays || 0); targetUser.baseQuota = Number(targetUser.baseQuota || BASE_QUOTA) + Math.ceil(limit / 10); targetUser.requestLimit = Number(targetUser.requestLimit || 0) + limit; targetUser.vipUntil = 0; targetUser.accountTier = ['plus','pro','vip'].includes(trx.accountTier) ? trx.accountTier : 'vip'; targetUser.isVipAccount = targetUser.accountTier === 'vip'; await saveUserToDb(trx.username, targetUser); }
+        if (targetUser) { const limit = Number(trx.vipRequestLimit || trx.vipDays || 0); targetUser.baseQuota = Number(targetUser.baseQuota || BASE_QUOTA) + Math.ceil(limit / 10); targetUser.requestLimit = Number(targetUser.requestLimit || 0) + limit; targetUser.vipUntil = 0; targetUser.accountTier = resolvePurchasedTier(targetUser, trx.accountTier); targetUser.isVipAccount = targetUser.accountTier === 'vip'; await saveUserToDb(trx.username, targetUser); }
       }
       jsonResponse(res, 200, { success: true, message: status === 'success' ? 'Pembayaran dikonfirmasi! User VIP.' : 'Pembayaran ditolak.' });
 
@@ -16491,7 +16572,7 @@ const server = http.createServer(async (req, res) => {
       const all=await getCreatorRequestsFromDb(),history=Object.values(all).filter(x=>x&&x.username===username).sort((a,b)=>b.createdAt-a.createdAt);
       const withdrawals=await getCreatorWithdrawalsFromDb(),myWithdrawals=Object.values(withdrawals).filter(x=>x&&x.username===username).sort((a,b)=>b.createdAt-a.createdAt);
       const latest=history[0]||null,cooldownUntil=Number(u.creatorApplyAfter||0),active=!!(u.isCreator&&u.creatorActive);
-      const canSubmit=active?!history.some(x=>x.status==='pending'):(!latest||latest.status==='rejected')&&Date.now()>=cooldownUntil;
+      const canSubmit=active?!history.some(x=>['pending','processing'].includes(x.status)):(!latest||latest.status==='rejected')&&Date.now()>=cooldownUntil;
       return jsonResponse(res,200,{success:true,isCreator:active,balance:Number(u.creatorBalance||0),cooldownUntil,canSubmit,history,withdrawals:myWithdrawals});
 
     } else if (parsedUrl.pathname === '/api/creator/submit' && req.method === 'POST') {
@@ -16500,15 +16581,19 @@ const server = http.createServer(async (req, res) => {
       if(!validTikTokVideoUrl(p.url))return jsonResponse(res,400,{success:false,message:'Masukkan link video TikTok yang valid.'});
       const u=await getUserFromDb(username);if(!u)return jsonResponse(res,404,{success:false,message:'Akun tidak ditemukan.'});
       const all=await getCreatorRequestsFromDb(),own=Object.values(all).filter(x=>x&&x.username===username);
-      if(own.some(x=>x.status==='pending'))return jsonResponse(res,409,{success:false,message:'Masih ada video yang menunggu tinjauan admin.'});
+      if(own.some(x=>['pending','processing'].includes(x.status)))return jsonResponse(res,409,{success:false,message:'Masih ada video yang menunggu tinjauan admin.'});
       if(own.some(x=>creatorVideoKey(x.url)===creatorVideoKey(p.url)))return jsonResponse(res,409,{success:false,message:'Link video ini sudah pernah dikirim.'});
       const latest=own.sort((a,b)=>b.createdAt-a.createdAt)[0];
       if(!(u.isCreator&&u.creatorActive)&&latest&&latest.status==='rejected'&&Date.now()<Number(u.creatorApplyAfter||latest.cooldownUntil||0))return jsonResponse(res,429,{success:false,message:'Pendaftaran ditolak. Anda dapat mendaftar kembali setelah satu minggu.',cooldownUntil:Number(u.creatorApplyAfter||latest.cooldownUntil)});
+      let ttUser=String(p.tiktokUsername||'').trim().replace(/^@+/,'');
+      if(ttUser&&!/^[A-Za-z0-9._]{2,24}$/.test(ttUser))return jsonResponse(res,400,{success:false,message:'Username TikTok tidak valid.'});
+      if(!ttUser){const parsedTt=creatorTikTokUsername(p.url);ttUser=parsedTt.startsWith('@')?parsedTt.slice(1):'';}
+      if(!ttUser)return jsonResponse(res,400,{success:false,message:'Masukkan username TikTok Anda (link pendek vt.tiktok.com tidak memuat username).'});
       const id='cr_'+Date.now()+'_'+crypto.randomBytes(4).toString('hex');
       let reserved=false;
       const lockTx=await runTransaction(ref(db,'creatorPending/'+username),current=>{reserved=false;if(current)return;reserved=true;return id;},{applyLocally:false});
       if(!lockTx.committed||!reserved)return jsonResponse(res,409,{success:false,message:'Masih ada video yang menunggu tinjauan admin.'});
-      try { await set(ref(db,'creatorRequests/'+id),{id,username,url:String(p.url).trim(),tiktokUsername:creatorTikTokUsername(p.url),status:'pending',createdAt:Date.now(),reviewedAt:0}); }
+      try { await set(ref(db,'creatorRequests/'+id),{id,username,url:String(p.url).trim(),tiktokUsername:'@'+ttUser,status:'pending',createdAt:Date.now(),reviewedAt:0}); }
       catch(writeErr){await set(ref(db,'creatorPending/'+username),null);throw writeErr;}
       return jsonResponse(res,200,{success:true,message:'Link video berhasil dikirim untuk ditinjau admin.'});
 
@@ -16519,7 +16604,7 @@ const server = http.createServer(async (req, res) => {
       const amount=Math.floor(Number(p.amount)),number=String(p.danaNumber||'').trim(),name=String(p.danaName||'').trim();
       if(!/^08[0-9]{8,11}$/.test(number)||name.length<2)return jsonResponse(res,400,{success:false,message:'Nomor dan nama akun DANA tidak valid.'});
       if(!Number.isFinite(amount)||!Number.isInteger(amount)||amount<2000||amount>10000)return jsonResponse(res,400,{success:false,message:'Penarikan minimal Rp2.000 dan maksimal Rp10.000.'});
-      const all=await getCreatorWithdrawalsFromDb();if(Object.values(all).some(x=>x&&x.username===username&&x.status==='pending'))return jsonResponse(res,409,{success:false,message:'Masih ada penarikan yang menunggu admin.'});
+      const all=await getCreatorWithdrawalsFromDb();if(Object.values(all).some(x=>x&&x.username===username&&['pending','processing'].includes(x.status)))return jsonResponse(res,409,{success:false,message:'Masih ada penarikan yang menunggu admin.'});
       let low=false;const tx=await runTransaction(ref(db,'users/'+username),cur=>{low=false;if(!cur||!cur.isCreator||!cur.creatorActive||Number(cur.creatorBalance||0)<amount){low=true;return;}cur.creatorBalance=Number(cur.creatorBalance||0)-amount;return cur;},{applyLocally:false});
       if(!tx.committed||low)return jsonResponse(res,400,{success:false,message:'Saldo creator tidak mencukupi.'});
       const id='wd_'+Date.now()+'_'+crypto.randomBytes(3).toString('hex');
@@ -16554,9 +16639,15 @@ const server = http.createServer(async (req, res) => {
       const p=JSON.parse(await readBody(req)||'{}'),adminName=String(p.username||'').toLowerCase(),admin=await getUserFromDb(adminName);
       if(!admin||!admin.isAdmin||!(await validateSessionToken(adminName,p.token||'')))return jsonResponse(res,403,{success:false,message:'Akses admin ditolak.'});
       const snap=await get(child(ref(db),'creatorRequests/'+p.id));if(!snap.exists())return jsonResponse(res,404,{success:false,message:'Permintaan tidak ditemukan.'});
-      const item=snap.val();if(item.status!=='pending')return jsonResponse(res,409,{success:false,message:'Permintaan sudah ditinjau.'});
+      const item=snap.val();if(!['pending','processing'].includes(item.status))return jsonResponse(res,409,{success:false,message:'Permintaan sudah ditinjau.'});
       const target=await getUserFromDb(item.username);if(!target)return jsonResponse(res,404,{success:false,message:'User tidak ditemukan.'});
       const now=Date.now();
+      if(p.decision==='processing'){
+        if(item.status!=='pending')return jsonResponse(res,409,{success:false,message:'Pendaftaran sudah dalam proses.'});
+        item.status='processing';item.processingAt=now;item.reviewedBy=adminName;
+        await set(ref(db,'creatorRequests/'+p.id),item);
+        return jsonResponse(res,200,{success:true,message:'Pendaftaran creator ditandai sedang diproses.'});
+      }
       if(p.decision==='approve'){
         item.status='approved';item.reviewedAt=now;item.reviewedBy=adminName;
         target.isCreator=true;target.creatorActive=true;target.creatorApprovedAt=target.creatorApprovedAt||now;target.creatorApplyAfter=0;
