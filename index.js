@@ -8626,10 +8626,10 @@ const htmlTemplate = `<!DOCTYPE html>
           <div><label class="field-label">Emoji Reaction</label><input type="text" id="wr-emojis" class="inp" value="❤️ 👍" placeholder="❤️ 👍 🔥"><div style="font-size:9.5px;color:var(--text-2);margin-top:3px;">Pisahkan beberapa emoji dengan spasi atau koma. V3 maks 10 emoji, V4 maks 4 emoji unik.</div></div>
           <div><label class="field-label">Model React</label>
             <select id="wr-model" class="inp">
-              <option value="v1">React WhatsApp V1 (xrina rch-vip)</option>
-              <option value="v2">React WhatsApp V2 (api-cloud rchv2)</option>
-              <option value="v3">React WhatsApp V3 (jayReact rchv2)</option>
-              <option value="v4">React WhatsApp V4 (scraper react-wa)</option>
+              <option value="v1">React WhatsApp V1</option>
+              <option value="v2">React WhatsApp V2</option>
+              <option value="v3">React WhatsApp V3</option>
+              <option value="v4">React WhatsApp V4</option>
             </select>
             <div style="font-size:9.5px;color:var(--text-2);margin-top:3px;">Limit request & batas 2x/hari sama untuk semua model (VIP juga kena).</div>
           </div>
@@ -16269,7 +16269,7 @@ async function sendReactionRchVip(target, emojis) {
   return {
     success: true,
     status: 200,
-    message: 'Reaction V1 berhasil dikirim (Xrina rch-vip).',
+    message: 'Reaction V1 berhasil dikirim.',
     url: target.url,
     channel_id: target.channel_id,
     post_id: target.post_id,
@@ -16394,7 +16394,7 @@ async function sendReactionRchV3(target, emojis) {
   const historyEmojis = Array.isArray(emojis) ? emojis : String(emojis || '').split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
   return {
     success: true, status: 200,
-    message: 'Reaction berhasil dikirim (Model V3 — ' + RCH_V3_CREDIT.Creator + ').',
+    message: 'Reaction berhasil dikirim (Model V3).',
     url: safeLink, channel_id: target.channel_id, post_id: target.post_id,
     emojis: historyEmojis.length ? historyEmojis : [safeEmoji],
     channel: null, proxy: null, fp: null, attempts: 1, pow: null,
