@@ -75,6 +75,19 @@ function isAdminPinValid(pin) {
   return crypto.timingSafeEqual(a, b);
 }
 
+// ====== HIERARKI ADMIN: MASTER (admin utama) vs ADMIN KEDUA (sub-admin) ======
+// Admin utama (master) = kontrol penuh panel. Admin kedua (sub) HANYA boleh mengatur Kontrol Akses Fitur.
+// Admin kedua TIDAK boleh: membuat akun VIP, melihat daftar akun VIP, membuat akun admin,
+// melihat daftar user, transaksi, pengumuman, redeem, stok Netflix, dan bagian panel lainnya.
+// Anti-spam: aksi admin kedua yang terlalu cepat memicu peringatan ke admin utama, lalu masa admin
+// dicabut otomatis; akun kembali menjadi user biasa dengan 20 request.
+const MASTER_ADMIN_USERNAME = String(process.env.MASTER_ADMIN_USERNAME || 'adminbaguss').toLowerCase();
+const SUB_ADMIN_DEFAULT_REQUEST_LIMIT = 20; // limit request user biasa (2 poin x 10 request)
+const SUB_ADMIN_SPAM_WARN_COUNT = 8;        // >= 8 aksi / 60 detik -> kirim peringatan ke admin utama
+const SUB_ADMIN_SPAM_REVOKE_COUNT = 15;     // >= 15 aksi / 60 detik -> masa admin dicabut otomatis
+const SUB_ADMIN_SPAM_WINDOW_MS = 60 * 1000;
+const SUB_ADMIN_WARN_COOLDOWN_MS = 5 * 60 * 1000;
+
 // ====== KONFIGURASI MASA BERLAKU BONUS LIMIT REQUEST ======
 const BONUS_EXPIRY_MS = Number.MAX_SAFE_INTEGER; // bonus request dari redeem tidak kedaluwarsa
 const BASE_QUOTA = 2;
@@ -1921,6 +1934,143 @@ async function renameSessionUser(token, oldUser, newUser) {
     }
   } catch (e) {}
 }
+// Hapus seluruh sesi milik user (dipakai saat masa admin dicabut agar token lama langsung tidak berlaku).
+async function deleteSessionsForUser(username) {
+  const clean = String(username || '').toLowerCase();
+  if (!clean) return;
+  try {
+    const snap = await get(child(ref(db), 'sessions'));
+    const all = snap.exists() ? (snap.val() || {}) : {};
+    for (const [hashKey, s] of Object.entries(all)) {
+      if (s && String(s.username || '').toLowerCase() === clean) {
+        try { await set(ref(db, 'sessions/' + hashKey), null); } catch (e) {}
+      }
+    }
+  } catch (e) { console.error('[ADMIN REVOKE] gagal membersihkan sesi:', e.message); }
+}
+// Turunkan admin kedua menjadi user biasa: limit request kembali ke 20 (2 poin x 10 request),
+// tier/VIP dilepas, pemakaian limit direset, dan seluruh sesi login dicabut.
+async function demoteAdminToUser(username, reason, revokedBy) {
+  const clean = String(username || '').toLowerCase();
+  const u = await getUserFromDb(clean);
+  if (!u) return { ok: false, message: 'Akun tidak ditemukan.' };
+  const previousLevel = adminLevelOf(u, clean);
+  u.isAdmin = false;
+  u.adminLevel = 'user';
+  u.accountTier = 'user';
+  u.isVipAccount = false;
+  u.baseQuota = BASE_QUOTA;
+  u.bonusQuota = 0;
+  u.requestLimit = SUB_ADMIN_DEFAULT_REQUEST_LIMIT;
+  u.activatedEmails = [];
+  u.requestExhaustedAt = 0;
+  u.vipUntil = 0;
+  u.adminRevokedAt = Date.now();
+  u.adminRevokedBy = revokedBy || 'system';
+  u.adminRevokeReason = reason || 'spam';
+  await saveUserToDb(clean, u);
+  await deleteSessionsForUser(clean);
+  try {
+    await set(ref(db, 'adminAudit/' + Date.now() + '_' + crypto.randomBytes(3).toString('hex')), {
+      username: clean, reason: reason || 'spam', revokedBy: revokedBy || 'system',
+      previousLevel, at: Date.now()
+    });
+  } catch (e) {}
+  try {
+    pushInBackground(
+      { title: 'Masa Admin Dicabut', body: 'Akun ' + clean + ' kembali menjadi user biasa dengan ' + SUB_ADMIN_DEFAULT_REQUEST_LIMIT + ' request. Alasan: ' + (reason || 'spam') + '.', tag: 'admin-revoke-' + Date.now(), type: 'vip', url: '/' },
+      { onlyUsers: [clean] }
+    );
+  } catch (e) {}
+  return { ok: true, username: clean, previousLevel, requestLimit: SUB_ADMIN_DEFAULT_REQUEST_LIMIT };
+}
+
+// ====== ANTI-SPAM ADMIN KEDUA ======
+// Mencatat aksi di endpoint admin. Ambang peringatan -> notifikasi ke admin utama;
+// ambang pencabutan -> masa admin dicabut otomatis dan akun menjadi user biasa (20 request).
+async function recordSubAdminAdminAction(username, pathname, allowed) {
+  const clean = String(username || '').toLowerCase();
+  if (!clean) return { count: 0, warnings: 0, revoked: false };
+  const now = Date.now();
+  let state = {};
+  try {
+    const snap = await get(child(ref(db), 'adminActivity/' + clean));
+    state = snap.exists() ? (snap.val() || {}) : {};
+  } catch (e) { state = {}; }
+  const events = (Array.isArray(state.events) ? state.events : [])
+    .filter(t => now - Number(t.ts || 0) < SUB_ADMIN_SPAM_WINDOW_MS);
+  events.push({ ts: now, path: String(pathname || ''), allowed: !!allowed });
+  let warnings = Number(state.warnings || 0);
+  let revokedAt = Number(state.revokedAt || 0);
+  let revoked = false;
+  const count = events.length;
+  const out = { count, warnings, revoked: false };
+  if (!revokedAt && count >= SUB_ADMIN_SPAM_WARN_COUNT) {
+    const lastWarnAt = Number(state.lastWarnAt || 0);
+    if (now - lastWarnAt >= SUB_ADMIN_WARN_COOLDOWN_MS) {
+      warnings += 1;
+      state.warnings = warnings;
+      state.lastWarnAt = now;
+      state.lastPath = String(pathname || '');
+      try {
+        pushInBackground(
+          { title: '⚠️ Peringatan Spam Admin Kedua', body: 'Admin kedua "' + clean + '" melakukan ' + count + ' aksi dalam 1 menit. Pantau aktivitasnya; melebihi ambang batas masa admin akan dicabut otomatis.', tag: 'admin-spam-warn-' + now, type: 'vip', requireInteraction: true, url: '/' },
+          { onlyUsers: [MASTER_ADMIN_USERNAME] }
+        );
+      } catch (e) {}
+    }
+  }
+  if (!revokedAt && count >= SUB_ADMIN_SPAM_REVOKE_COUNT) {
+    revokedAt = now;
+    state.revokedAt = now;
+    state.revokeReason = 'spam berlebihan (' + count + ' aksi/' + Math.round(SUB_ADMIN_SPAM_WINDOW_MS / 1000) + ' detik)';
+    try {
+      const result = await demoteAdminToUser(clean, state.revokeReason, 'system');
+      revoked = !!result.ok;
+      try {
+        pushInBackground(
+          { title: '🚨 Admin Kedua Dicabut Otomatis', body: clean + ' dihapus dari jabatan admin karena spam berlebihan dan menjadi user biasa (20 request).', tag: 'admin-spam-revoke-' + now, type: 'vip', requireInteraction: true, url: '/' },
+          { onlyUsers: [MASTER_ADMIN_USERNAME] }
+        );
+      } catch (e) {}
+    } catch (e) { console.error('[ADMIN SPAM] gagal mencabut:', e.message); }
+  }
+  state.events = events.slice(-60);
+  try { await set(ref(db, 'adminActivity/' + clean), state); } catch (e) {}
+  out.warnings = warnings;
+  out.revoked = revoked;
+  return out;
+}
+// Guard panel admin: admin kedua hanya boleh di Kontrol Akses Fitur; selain itu ditolak + dihitung untuk anti-spam.
+// Mengembalikan { status, body } bila harus ditolak; null bila lolos (master / tidak dikenali).
+async function adminScopeGuard(req, parsedUrl) {
+  const pathname = parsedUrl.pathname || '';
+  const isAdminSurface = pathname.startsWith('/api/admin/') || pathname === '/api/banggus-ai/admin-settings';
+  if (!isAdminSurface) return null;
+  let username = String(parsedUrl.searchParams.get('username') || parsedUrl.searchParams.get('adminUsername') || '').toLowerCase();
+  let token = String(parsedUrl.searchParams.get('token') || '');
+  if (!username && req.method === 'POST') {
+    try {
+      const raw = await readBody(req);
+      const body = raw ? JSON.parse(raw) : {};
+      username = String(body.username || body.adminUsername || '').toLowerCase();
+      token = String(body.token || '');
+    } catch (e) { return null; }
+  }
+  if (!username) return null; // biarkan handler bawaan menjawab 401/403
+  if (!(await validateSessionToken(username, token))) return null;
+  const u = await getUserFromDb(username);
+  if (!u || !u.isAdmin) return null;
+  const level = adminLevelOf(u, username);
+  if (level === 'master') return null;
+  const allowed = (pathname === '/api/admin/feature-access');
+  if (allowed) {
+    await recordSubAdminAdminAction(username, pathname, true).catch(() => {});
+    return null;
+  }
+  await recordSubAdminAdminAction(username, pathname, false).catch(() => {});
+  return { status: 403, body: { success: false, message: 'Admin kedua hanya dapat mengatur Kontrol Akses Fitur. Bagian ini dikunci untuk admin utama.' } };
+}
 async function getRedeemFromDb(code) {
   const snapshot = await get(child(ref(db), `redeems/${code}`));
   return snapshot.exists() ? snapshot.val() : null;
@@ -3658,9 +3808,13 @@ async function initAdmin() {
   const adminData = await getUserFromDb('adminbaguss');
   if (!adminData) {
     await saveUserToDb('adminbaguss', {
-      password: 'baguss', isAdmin: true, activatedEmails: [], bonusQuota: 0,
-      baseQuota: BASE_QUOTA, lastResetTime: Date.now(), vipUntil: 0
+      password: 'baguss', isAdmin: true, adminLevel: 'master', activatedEmails: [], bonusQuota: 0,
+      baseQuota: BASE_QUOTA, requestLimit: SUB_ADMIN_DEFAULT_REQUEST_LIMIT, lastResetTime: Date.now(), vipUntil: 0, accountTier: 'user'
     });
+  } else if (adminData.isAdmin && adminData.adminLevel !== 'master') {
+    // Akun lama tanpa tingkat: adminbaguss ditetapkan sebagai admin utama.
+    adminData.adminLevel = 'master';
+    await saveUserToDb('adminbaguss', adminData);
   }
 }
 initAdmin();
@@ -4351,7 +4505,7 @@ const FEATURE_ROUTES = [
   { id: 'channelVote', name: 'Vote Saluran', path: '/vote-saluran', aliases: ['/vote-channel', '/votesaluran'],
     api: ['/api/channel-vote', '/api/channel-vote/v2'] },
   { id: 'whatsappReact', name: 'React WhatsApp', path: '/react-whatsapp', aliases: ['/whatsapp-react', '/react-wa'],
-    api: ['/api/whatsapp-react', '/api/whatsapp-react/daily', '/api/whatsapp-channel-check', '/api/whatsapp-proxy-check'] },
+    api: ['/api/whatsapp-react', '/api/whatsapp-react/daily'] },
   { id: 'netflixPremium', name: 'Netflix Premium', path: '/netflix-premium', aliases: ['/netflix', '/netflix-token'],
     api: ['/api/netflix/generate', '/api/netflix/history', '/api/netflix/stock'] },
   { id: 'viuPremium', name: 'VIU Premium', path: '/viu-premium', aliases: ['/viu', '/viu-premium', '/viu-account'],
@@ -5817,8 +5971,7 @@ const API_KEY_PROTECTED_PATHS = [
   '/api/tiktok-views',                                                          // Suntik Sosmed • Views TikTok
   '/api/channel-vote', '/api/channel-vote/v2',                                 // Vote Saluran V1 & V2
   '/api/am-bulk',                                                               // AM Bulk (1-5, 1 akun = 10 limit request)
-  '/api/whatsapp-react', '/api/whatsapp-react/daily',
-  '/api/whatsapp-channel-check', '/api/whatsapp-proxy-check',                  // React WhatsApp
+  '/api/whatsapp-react', '/api/whatsapp-react/daily',                          // React WhatsApp
   '/api/netflix/generate', '/api/netflix/stock', '/api/netflix/history',       // Netflix Premium
   '/api/viu/generate', '/api/viu/history',                                      // VIU Premium
   '/api/banggus-ai/chat', '/api/banggus-ai/settings',                          // Banggus AI
@@ -8130,7 +8283,7 @@ const htmlTemplate = `<!DOCTYPE html>
         <div class="section-head" style="color:var(--accent-text);margin-top:0;">Kontrol Akses Fitur</div>
         <div id="admin-feature-access-list" style="display:flex;flex-direction:column;gap:7px;">Memuat...</div>
       </div>
-      <div style="padding:11px;background:linear-gradient(135deg,rgba(168,85,247,.12),var(--bg-0));border:1px solid rgba(168,85,247,.35);border-radius:9px;">
+      <div id="admin-ai-models-block" style="padding:11px;background:linear-gradient(135deg,rgba(168,85,247,.12),var(--bg-0));border:1px solid rgba(168,85,247,.35);border-radius:9px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
           <div class="section-head" style="color:#c084fc;margin:0;">Kontrol Model AI Banggus</div>
           <button onclick="loadAdminAiModels(true)" class="btn btn-ghost btn-xs">↻ Refresh</button>
@@ -8138,7 +8291,7 @@ const htmlTemplate = `<!DOCTYPE html>
         <div style="font-size:10.5px;color:var(--text-2);margin-bottom:9px;line-height:1.55;">Atur tiap model AI: Semua User, VIP saja, Plus saja, Pro saja, atau Nonaktifkan. Admin selalu dapat mengakses semua model.</div>
         <div id="admin-ai-models-list" style="display:flex;flex-direction:column;gap:7px;">Memuat...</div>
       </div>
-      <div style="padding:11px;background:var(--bg-0);border:1px solid var(--line-2);border-radius:9px;">
+      <div id="admin-api-access-block" style="padding:11px;background:var(--bg-0);border:1px solid var(--line-2);border-radius:9px;">
         <div class="section-head" style="color:var(--accent-text);margin-top:0;">Kontrol Akses API</div>
         <div style="font-size:10.5px;color:var(--text-2);margin-bottom:9px;">Atur tiap endpoint: Semua User, VIP saja, Plus saja, Pro saja, atau Nonaktifkan. Admin selalu bisa memakai semuanya.</div>
         <div id="admin-api-access-list" style="display:flex;flex-direction:column;gap:7px;max-height:360px;overflow:auto;">Memuat...</div>
@@ -8470,25 +8623,20 @@ const htmlTemplate = `<!DOCTYPE html>
         <div id="wr-health" class="hide" style="margin-top:10px;"></div>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
           <div><label class="field-label">URL Postingan Saluran WhatsApp *</label><input type="url" id="wr-url" class="inp" placeholder="https://whatsapp.com/channel/ID/POST" autocomplete="url"></div>
-          <div><label class="field-label">Emoji Reaction</label><input type="text" id="wr-emojis" class="inp" value="❤️ 👍" placeholder="❤️ 👍 🔥"><div style="font-size:9.5px;color:var(--text-2);margin-top:3px;">Pisahkan beberapa emoji dengan spasi atau koma. Model V2 hanya mendukung ❤️ 🔥 👍.</div></div>
+          <div><label class="field-label">Emoji Reaction</label><input type="text" id="wr-emojis" class="inp" value="❤️ 👍" placeholder="❤️ 👍 🔥"><div style="font-size:9.5px;color:var(--text-2);margin-top:3px;">Pisahkan beberapa emoji dengan spasi atau koma. V3 maks 10 emoji, V4 maks 4 emoji unik.</div></div>
           <div><label class="field-label">Model React</label>
             <select id="wr-model" class="inp">
-              <option value="v1">React WhatsApp V1 (rch-vip)</option>
-              <option value="v2">React WhatsApp V2 (rchv2)</option>
+              <option value="v1">React WhatsApp V1 (xrina rch-vip)</option>
+              <option value="v2">React WhatsApp V2 (api-cloud rchv2)</option>
+              <option value="v3">React WhatsApp V3 (jayReact rchv2)</option>
+              <option value="v4">React WhatsApp V4 (scraper react-wa)</option>
             </select>
-            <div style="font-size:9.5px;color:var(--text-2);margin-top:3px;">V2 memakai api-cloud rchv2. Limit request & batas 2x/hari sama untuk semua model (VIP juga kena).</div>
+            <div style="font-size:9.5px;color:var(--text-2);margin-top:3px;">Limit request & batas 2x/hari sama untuk semua model (VIP juga kena).</div>
           </div>
-          <button id="btn-wr-channel" onclick="handleWhatsAppChannelCheck()" class="btn btn-ghost" style="width:100%;">Cek Saluran</button>
           <button id="btn-wr-send" onclick="handleWhatsAppReact()" class="btn" style="width:100%;background:linear-gradient(135deg,#16a34a,#059669);color:white;">Kirim React</button>
         </div>
         <div id="wr-loading" class="hide" style="font-size:11px;color:var(--text-2);text-align:center;padding:10px;">Memproses...</div>
         <div id="wr-result" class="hide" style="margin-top:10px;"></div>
-      </div>
-      <div id="wr-admin-proxy-card" class="card hide" style="padding:14px;border-color:rgba(245,158,11,.4);">
-        <div class="section-head" style="margin:0;color:var(--warn);">Pemeriksaan Proxy (Admin)</div>
-        <div style="font-size:10.5px;color:var(--text-2);margin:5px 0 10px;">Menu ini hanya tersedia untuk admin.</div>
-        <button id="btn-wr-proxy" onclick="handleWhatsAppProxyCheck()" class="btn btn-ghost" style="width:100%;">Cek Proxy Aktif</button>
-        <div id="wr-proxy-result" class="hide" style="margin-top:10px;"></div>
       </div>
     </div>
 
@@ -8714,6 +8862,20 @@ const htmlTemplate = `<!DOCTYPE html>
       </div>
       <div style="padding:11px; background:linear-gradient(135deg,var(--warn-soft),var(--accent-soft)); border:1px solid rgba(251,191,36,0.3); border-radius:9px;">
         <div style="font-size:11.5px; font-weight:800; color:var(--warn);">Master Control Panel</div>
+      </div>
+      <div id="admin-manage-card" style="padding:11px;background:linear-gradient(135deg,rgba(251,191,36,.12),var(--bg-0));border:1px solid rgba(251,191,36,.35);border-radius:9px;">
+        <div class="section-head" style="color:var(--warn);margin-top:0;">Kelola Admin</div>
+        <div style="font-size:10.5px;color:var(--text-2);margin:6px 0 9px;line-height:1.55;">Admin kedua hanya boleh mengatur Kontrol Akses Fitur. Jika melakukan spam (aksi berlebihan) sistem mengirim peringatan ke admin utama lalu mencabut masa admin otomatis; akun kembali menjadi user biasa dengan <b>20 request</b>.</div>
+        <div style="display:flex;flex-direction:column;gap:7px;">
+          <input type="text" id="admin-create-username" placeholder="Username admin kedua (huruf kecil, angka, _)" class="inp">
+          <input type="text" id="admin-create-password" placeholder="Password (min 4 karakter)" class="inp mono">
+          <button onclick="handleCreateAdmin()" class="btn btn-sm" style="background:var(--warn);color:#1a1205;">+ Buat Admin Kedua</button>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:11px 0 6px;">
+          <div style="font-size:10px;color:var(--warn);font-weight:700;text-transform:uppercase;">Daftar Admin</div>
+          <button onclick="loadAdminAdmins()" class="btn btn-ghost btn-xs">Refresh</button>
+        </div>
+        <div id="admin-manage-list" style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto;font-size:11px;"><p style="font-size:11px;color:var(--text-2);text-align:center;padding:6px;font-style:italic;">Memuat...</p></div>
       </div>
       <div style="padding:11px;background:linear-gradient(135deg,rgba(229,9,20,.12),var(--bg-0));border:1px solid rgba(229,9,20,.35);border-radius:9px;">
         <div class="section-head" style="color:#ff6670;margin-top:0;">Stok Link Token Netflix Model V1</div>
@@ -9309,6 +9471,8 @@ async function askCfToken(key) {
 setTimeout(function() { cfMount('auth'); }, 0);
 let loggedInUsername = '';
 let isAdminUser = false;
+let isMasterAdmin = false;   // admin utama: kontrol penuh panel
+let isSubAdmin = false;      // admin kedua: hanya Kontrol Akses Fitur
 let isVipUser = false;
 let selectedVideoFile = null;
 let currentResultText = '';
@@ -9693,6 +9857,12 @@ function toggleMenu() {
 }
 
 function switchView(viewName) {
+  // Admin kedua hanya boleh membuka Kontrol Akses Fitur; semua panel lain dikunci.
+  const MASTER_VIEWS = { admin: 1, analytics: 1, adminCreators: 1, adminWithdrawals: 1 };
+  if (isSubAdmin && MASTER_VIEWS[viewName]) {
+    showToast('Admin kedua hanya dapat mengatur Kontrol Akses Fitur.', 'error');
+    viewName = 'accessControl';
+  }
   if (isFeatureVipLocked(VIEW_FEATURE_ID[viewName])) {
     showToast('Fitur ini tidak tersedia untuk tingkat akun Anda.', 'error');
     viewName = getFallbackView();
@@ -9739,27 +9909,30 @@ function switchView(viewName) {
   else if (viewName === 'request') { document.getElementById('section-request').classList.remove('hide'); loadUserFeatureRequests(); }
   else if (viewName === 'chat') { document.getElementById('section-chat').classList.remove('hide'); loadGlobalChat(true); unreadChatCount = 0; updateChatBadge(); }
   else if (viewName === 'admin') {
-    if (!isAdminUser) return showToast('Akses ditolak!', 'error');
+    if (!isMasterAdmin) return showToast('Hanya admin utama yang membuka panel ini.', 'error');
     document.getElementById('section-admin').classList.remove('hide');
+    loadAdminAdmins();
     loadAdminRedeems(); loadAdminAnnouncements(); loadAdminVipList(); loadAllUsers(); loadVipAccounts(); loadAdminFeatureRequests(); loadAdminVipShop(); loadAdminTransactions(); loadAdminOrders(); adminLoadNetflixStock(); loadAdminModelTierSettings();
   }
   else if (viewName === 'accessControl') {
     if (!isAdminUser) return showToast('Akses ditolak!', 'error');
     document.getElementById('section-accessControl').classList.remove('hide');
-    loadAdminFeatureAccess(); loadAdminAiModels(); loadAdminApiAccess();
+    applyAdminScopeUi();
+    loadAdminFeatureAccess();
+    if (isMasterAdmin) { loadAdminAiModels(); loadAdminApiAccess(); }
   }
   else if (viewName === 'analytics') {
-    if (!isAdminUser) return showToast('Akses ditolak!', 'error');
+    if (!isMasterAdmin) return showToast('Hanya admin utama yang membuka panel ini.', 'error');
     document.getElementById('section-analytics').classList.remove('hide');
     startAdminAnalytics();
   }
   else if (viewName === 'adminCreators') {
-    if (!isAdminUser) return showToast('Akses ditolak!', 'error');
+    if (!isMasterAdmin) return showToast('Hanya admin utama yang membuka panel ini.', 'error');
     document.getElementById('section-adminCreators').classList.remove('hide');
     loadAdminCreatorsPage();
   }
   else if (viewName === 'adminWithdrawals') {
-    if (!isAdminUser) return showToast('Akses ditolak!', 'error');
+    if (!isMasterAdmin) return showToast('Hanya admin utama yang membuka panel ini.', 'error');
     document.getElementById('section-adminWithdrawals').classList.remove('hide');
     loadAdminWithdrawalsPage();
   }
@@ -10191,8 +10364,6 @@ async function loadWhatsAppReactDaily() {
 }
 async function loadWhatsAppReactAccess() {
   const btn = document.getElementById('btn-wr-send');
-  const proxyCard = document.getElementById('wr-admin-proxy-card');
-  if (proxyCard) proxyCard.classList.toggle('hide', !isAdminUser);
   if (!btn || !loggedInUsername) return;
   let accessBlocked = false;
   try {
@@ -10211,32 +10382,11 @@ async function loadWhatsAppReactAccess() {
     btn.textContent = 'Limit Harian Habis • 2x/Hari';
   }
 }
-// Info proxy hanya dikirim server ke admin, jadi user biasa tidak pernah melihatnya.
-function whatsappReactAdminProxyHtml(proxy) {
-  if (!isAdminUser || !proxy) return '';
-  return '<div class="mono" style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--line);font-size:10.5px;color:var(--warn);">Proxy (admin): ' + escapeHtml(proxy.masked || proxy.id || '-') + (proxy.exit_ip ? ' • exit ' + escapeHtml(proxy.exit_ip) : '') + '</div>';
-}
 function whatsappReactAuth() { return { username: loggedInUsername, token: localStorage.getItem('authToken') || '' }; }
 function showWhatsAppReactResult(ok, html) {
   const el = document.getElementById('wr-result'); if (!el) return;
   el.innerHTML = '<div style="padding:10px;border:1px solid ' + (ok ? 'rgba(34,197,94,.3)' : 'rgba(248,113,113,.3)') + ';border-radius:8px;background:' + (ok ? 'var(--ok-soft)' : 'var(--err-soft)') + ';font-size:12px;word-break:break-word;">' + html + '</div>';
   el.classList.remove('hide');
-}
-async function handleWhatsAppChannelCheck() {
-  if (!loggedInUsername) return showToast('Harus login!', 'error');
-  const url = String(document.getElementById('wr-url').value || '').trim();
-  if (!url) return showToast('Masukkan URL postingan saluran WhatsApp.', 'error');
-  const btn = document.getElementById('btn-wr-channel'), loading = document.getElementById('wr-loading');
-  btn.disabled = true; loading.textContent = 'Memeriksa informasi saluran...'; loading.classList.remove('hide'); document.getElementById('wr-result').classList.add('hide');
-  try {
-    const r = await fetch('/api/whatsapp-channel-check', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({...whatsappReactAuth(), url}) });
-    const d = await r.json();
-    showApiResp(document.getElementById('wr-result'), d, 'React WhatsApp', 'whatsapp-react');
-    if (!d.success) throw new Error(d.message || 'Gagal memeriksa saluran');
-    const c = d.channel || {};
-    if (false) showWhatsAppReactResult(true, '<b>Informasi Saluran</b><br>Nama: ' + escapeHtml(c.name || '-') + '<br>Pengikut: ' + escapeHtml(String(c.subscribers ?? 0)) + '<br>Verifikasi: ' + escapeHtml(c.verification || 'UNVERIFIED') + '<br>Mode reaction: ' + escapeHtml(c.reactionMode || '-') + whatsappReactAdminProxyHtml(d.proxy) );
-  } catch(e) { const _w = document.getElementById('wr-result'); if (_w.classList.contains('hide')) showApiResp(_w, apiFailObj(e.message || 'Pemeriksaan saluran gagal.'), 'React WhatsApp', 'whatsapp-react'); }
-  finally { loading.classList.add('hide'); btn.disabled = false; }
 }
 async function handleWhatsAppReact() {
   if (!loggedInUsername) return showToast('Harus login!', 'error');
@@ -10255,32 +10405,6 @@ async function handleWhatsAppReact() {
     lastMyOrdersFetch = 0;
   } catch(e) { const _w = document.getElementById('wr-result'); if (_w.classList.contains('hide')) showApiResp(_w, apiFailObj(e.message || 'Reaction gagal.'), 'React WhatsApp', 'whatsapp-react'); showToast(e.message || 'Reaction gagal', 'error', 4500); }
   finally { loading.classList.add('hide'); btn.disabled = false; loadWhatsAppReactAccess(); }
-}
-async function handleWhatsAppProxyCheck() {
-  if (!isAdminUser) return showToast('Akses ditolak!', 'error');
-  const btn = document.getElementById('btn-wr-proxy'), out = document.getElementById('wr-proxy-result');
-  btn.disabled = true; btn.textContent = 'Memeriksa proxy...';
-  const ctrl = new AbortController();
-  const killer = setTimeout(() => ctrl.abort(), 60000);
-  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  try {
-    const r = await fetch('/api/whatsapp-proxy-check', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(whatsappReactAuth()), signal: ctrl.signal });
-    const d = await r.json();
-    if (!d || !d.success) throw new Error((d && d.message) || ('Cek proxy gagal (HTTP ' + r.status + ')'));
-    const sm = d.summary || {};
-    let html = '<div style="font-size:11px;line-height:1.7;">Proxy aktif: <b>' + esc(sm.active_unique_ips || 0) + '</b><br>Tersedia: <b>' + esc(sm.available_ips || 0) + '</b><br>Habis: <b>' + esc(sm.exhausted_ips || 0) + '</b><br>Tidak aktif: <b>' + esc(sm.inactive_entries || 0) + '</b><br>Sisa kuota pool: <b>' + esc(sm.total_remaining || 0) + '</b>';
-    const inactive = Array.isArray(d.inactive) ? d.inactive : [];
-    if (inactive.length) {
-      html += '<div style="margin-top:6px;opacity:.85;">Alasan tidak aktif:</div>';
-      html += inactive.slice(0, 20).map((x) => '<div>• ' + esc(x.masked || x.id) + ': ' + esc(x.reason || '-') + '</div>').join('');
-    }
-    html += '</div>';
-    out.innerHTML = html;
-    out.classList.remove('hide');
-  } catch(e) {
-    out.textContent = e.name === 'AbortError' ? 'Cek proxy dibatalkan karena terlalu lama (lebih dari 60 detik).' : (e.message || 'Cek proxy gagal');
-    out.classList.remove('hide');
-  } finally { clearTimeout(killer); btn.disabled = false; btn.textContent = 'Cek Proxy Aktif'; }
 }
 
 // ====== NETFLIX PREMIUM TOKEN POOL (MODEL V1 / V2 / V3) ======
@@ -13114,12 +13238,26 @@ async function handleAuthAction() {
   }
 }
 
+// Sembunyikan seluruh blok panel yang hanya boleh dilihat admin utama dari admin kedua.
+function applyAdminScopeUi() {
+  const master = isMasterAdmin;
+  [
+    ['admin-ai-models-block', false],
+    ['admin-api-access-block', false],
+    ['admin-master-only-panel', false]
+  ].forEach(function(pair) {
+    const el = document.getElementById(pair[0]);
+    if (el) el.classList.toggle('hide', !master);
+  });
+}
 function applySession(data) {
   loggedInUsername = data.username;
   if (data.apiKey) setClientApiKey(data.apiKey); else { profileApiKey = ''; loadProfileApiKey(); }
   isAdminUser = data.isAdmin;
+  isMasterAdmin = !!(data.isAdmin && data.adminLevel === 'master');
+  isSubAdmin = !!(data.isAdmin && data.adminLevel === 'sub');
   const aiAdminNav = document.getElementById('nav-banggus-ai-admin');
-  if (aiAdminNav) aiAdminNav.classList.toggle('hide', !isAdminUser);
+  if (aiAdminNav) aiAdminNav.classList.toggle('hide', !isMasterAdmin);
   isVipUser = data.isVip || false;
   { const cn = document.getElementById('nav-creator-btn'); if (cn) cn.classList.remove('hide'); }
   document.getElementById('auth-view').classList.add('hide');
@@ -13129,10 +13267,10 @@ function applySession(data) {
   { const ua = document.getElementById('user-avatar'); if (ua) ua.innerText = data.username.charAt(0).toUpperCase(); }
   document.getElementById('drawer-avatar').innerText = data.username.charAt(0).toUpperCase();
   document.getElementById('drawer-username').innerText = data.username;
-  document.getElementById('drawer-role').innerText = data.isAdmin ? 'Admin' : (data.isCreator ? 'Creator' : String(data.accountTier || (data.isVip?'vip':'user')).toUpperCase());
+  document.getElementById('drawer-role').innerText = data.isAdmin ? (data.adminLevel === 'sub' ? 'Admin Kedua' : 'Admin Utama') : (data.isCreator ? 'Creator' : String(data.accountTier || (data.isVip?'vip':'user')).toUpperCase());
   document.getElementById('drawer-logout-btn').classList.remove('hide');
   document.getElementById('profile-uname').innerText = data.username;
-  document.getElementById('profile-role').innerText = data.isAdmin ? 'Admin' : (data.isCreator ? 'Creator' : String(data.accountTier || (data.isVip?'vip':'user')).toUpperCase());
+  document.getElementById('profile-role').innerText = data.isAdmin ? (data.adminLevel === 'sub' ? 'Admin Kedua' : 'Admin Utama') : (data.isCreator ? 'Creator' : String(data.accountTier || (data.isVip?'vip':'user')).toUpperCase());
   document.getElementById('profile-quota').innerText = (Math.max(0, (data.totalQuota || BASE_QUOTA) - (data.usedQuota || 0)) * 10).toLocaleString('id-ID') + ' request';
   profileAvatarData = data.avatar || '';
   renderProfileAvatar(profileAvatarData);
@@ -13152,7 +13290,22 @@ function applySession(data) {
   loadGlobalChat();
   chatRefreshInterval = setInterval(() => { if (!isPageVisible) return; if (currentView !== 'chat') checkNewChatMessages(); else loadGlobalChat(); }, CACHE_DURATION.chat);
   const roleBadge = document.getElementById('role-badge');
-  if (data.isAdmin) { roleBadge.className = 'badge badge-warn'; roleBadge.innerText = 'Admin'; document.getElementById('nav-admin-btn').classList.remove('hide'); document.getElementById('nav-analytics-btn').classList.remove('hide'); document.getElementById('nav-access-btn').classList.remove('hide'); document.getElementById('nav-creators-btn').classList.remove('hide'); document.getElementById('nav-withdrawals-btn').classList.remove('hide'); }
+  if (data.isAdmin && data.adminLevel === 'sub') {
+    // Admin kedua: hanya menu Kontrol Akses (fitur); menu admin/lainnya disembunyikan.
+    roleBadge.className = 'badge badge-warn'; roleBadge.innerText = 'Admin Kedua';
+    document.getElementById('nav-admin-btn').classList.add('hide');
+    document.getElementById('nav-analytics-btn').classList.add('hide');
+    document.getElementById('nav-access-btn').classList.remove('hide');
+    document.getElementById('nav-creators-btn').classList.add('hide');
+    document.getElementById('nav-withdrawals-btn').classList.add('hide');
+  } else if (data.isAdmin) {
+    roleBadge.className = 'badge badge-warn'; roleBadge.innerText = 'Admin Utama';
+    document.getElementById('nav-admin-btn').classList.remove('hide');
+    document.getElementById('nav-analytics-btn').classList.remove('hide');
+    document.getElementById('nav-access-btn').classList.remove('hide');
+    document.getElementById('nav-creators-btn').classList.remove('hide');
+    document.getElementById('nav-withdrawals-btn').classList.remove('hide');
+  }
   else if (data.isCreator) { roleBadge.className = 'badge badge-tier-creator'; roleBadge.innerText = 'Creator'; }
   else if (data.accountTier === 'pro') { roleBadge.className = 'badge badge-tier-pro'; roleBadge.innerText = 'PRO'; }
   else if (data.accountTier === 'plus') { roleBadge.className = 'badge badge-tier-plus'; roleBadge.innerText = 'PLUS'; }
@@ -13160,6 +13313,7 @@ function applySession(data) {
   else { roleBadge.className = 'badge badge-muted'; roleBadge.innerText = 'User'; }
   { const _rt = data.isAdmin ? 'admin' : (data.isCreator ? 'creator' : (data.accountTier === 'pro' ? 'pro' : (data.accountTier === 'plus' ? 'plus' : ((data.accountTier === 'vip' || data.isVip) ? 'vip' : 'user'))));
     ['drawer-role', 'profile-role'].forEach(function(i) { var e = document.getElementById(i); if (e) { e.style.color = tierTextColor(_rt); e.style.fontWeight = '800'; } }); }
+  applyAdminScopeUi();
   refreshFeatureVisibility().then(function() { try { applyFeatureRoute(); } catch (e) {} }, function() { try { applyFeatureRoute(); } catch (e) {} });
   startFeatureVisibilityPolling();
   startServiceStatusPolling();
@@ -14251,7 +14405,7 @@ function checkVipStatus(data) {
 }
 
 async function changeServerState(newState) {
-  if (!isAdminUser) return;
+  if (!isMasterAdmin) return;
   try {
     const res = await fetch('/api/admin/set-status', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ status: newState, username: loggedInUsername }) });
     const data = await res.json();
@@ -14260,7 +14414,7 @@ async function changeServerState(newState) {
 }
 
 async function handleSetVip() {
-  if (!isAdminUser) return;
+  if (!isMasterAdmin) return;
   const targetUser = document.getElementById('vip-target-user').value.trim();
   const requestLimit = parseInt(document.getElementById('vip-duration-days').value);
   const tier = (document.getElementById('vip-target-tier') || {}).value || 'vip';
@@ -14274,7 +14428,7 @@ async function handleSetVip() {
 }
 
 async function loadAdminVipList() {
-  if (!isAdminUser) return;
+  if (!isMasterAdmin) return;
   try {
     const res = await fetch('/api/admin/get-vip-list?username=' + encodeURIComponent(loggedInUsername));
     const data = await res.json();
@@ -14290,7 +14444,7 @@ async function loadAdminVipList() {
 }
 
 async function handleChangeVipTier(targetUser, tier) {
-  if (!isAdminUser) return;
+  if (!isMasterAdmin) return;
   try {
     const res = await fetch('/api/admin/set-tier', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ username: loggedInUsername, targetUser, tier }) });
     const data = await res.json();
@@ -14308,8 +14462,52 @@ async function handleRemoveVip(targetUser) {
   } catch(e) {}
 }
 
+async function loadAdminAdmins() {
+  if (!isMasterAdmin) return;
+  const box = document.getElementById('admin-manage-list');
+  if (!box) return;
+  try {
+    const r = await fetch('/api/admin/admins?username=' + encodeURIComponent(loggedInUsername) + '&token=' + encodeURIComponent(localStorage.getItem('authToken') || ''));
+    const d = await r.json();
+    if (!d.success) { box.innerHTML = '<p style="font-size:11px;color:var(--err);text-align:center;padding:6px;">' + escapeHtml(d.message || 'Gagal memuat') + '</p>'; return; }
+    if (!d.admins || !d.admins.length) { box.innerHTML = '<p style="font-size:11px;color:var(--text-2);text-align:center;padding:6px;font-style:italic;">Belum ada admin kedua.</p>'; return; }
+    box.innerHTML = d.admins.map(function(a) {
+      const isMaster = a.adminLevel === 'master';
+      const badge = isMaster ? '<span class="badge badge-warn">UTAMA</span>' : '<span class="badge badge-accent">KEDUA</span>';
+      const warn = Number(a.warnings || 0);
+      const warnHtml = warn > 0 ? '<div style="font-size:9.5px;color:var(--err);font-weight:700;">⚠ ' + warn + ' peringatan spam' + (a.lastWarnAt ? ' • ' + new Date(a.lastWarnAt).toLocaleString('id-ID') : '') + '</div>' : '';
+      const revokeHtml = isMaster ? '' : '<button onclick="handleRevokeAdmin(\'' + String(a.username).replace(/\\/g,'\\\\').replace(/'/g,"\\'") + '\')" class="btn btn-ghost btn-xs" style="color:var(--err);">Cabut Admin</button>';
+      return '<div style="padding:8px 10px;background:var(--bg-0);border:1px solid var(--line);border-radius:7px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><div style="min-width:0;"><span class="mono" style="font-weight:700;">' + escapeHtml(a.username) + '</span> ' + badge + '<div style="font-size:9.5px;color:var(--text-2);">Dibuat: ' + (a.createdAt ? new Date(a.createdAt).toLocaleString('id-ID') : '-') + (a.createdBy ? ' oleh ' + escapeHtml(a.createdBy) : '') + '</div>' + warnHtml + '</div>' + revokeHtml + '</div></div>';
+    }).join('');
+  } catch(e) { box.innerHTML = '<p style="font-size:11px;color:var(--err);text-align:center;padding:6px;">Kesalahan koneksi</p>'; }
+}
+
+async function handleCreateAdmin() {
+  if (!isMasterAdmin) return showToast('Hanya admin utama yang membuat akun admin.', 'error');
+  const targetUser = document.getElementById('admin-create-username').value.trim().toLowerCase();
+  const targetPassword = document.getElementById('admin-create-password').value.trim();
+  if (!targetUser || targetPassword.length < 4) return showToast('Lengkapi username & password minimal 4 karakter!', 'error');
+  try {
+    const r = await fetch('/api/admin/create-admin', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ adminUsername: loggedInUsername, token: localStorage.getItem('authToken') || '', targetUsername: targetUser, targetPassword }) });
+    const d = await r.json();
+    if (d.success) { showToast(d.message, 'success'); document.getElementById('admin-create-username').value = ''; document.getElementById('admin-create-password').value = ''; loadAdminAdmins(); loadAllUsers(); }
+    else showToast(d.message, 'error');
+  } catch(e) { showToast('Gagal membuat admin.', 'error'); }
+}
+
+async function handleRevokeAdmin(targetUser) {
+  if (!isMasterAdmin) return showToast('Hanya admin utama yang mencabut admin.', 'error');
+  if (!confirm('Cabut masa admin "' + targetUser + '"?\n\nAkun kembali menjadi user biasa dengan 20 request dan seluruh sesi login dicabut.')) return;
+  try {
+    const r = await fetch('/api/admin/revoke-admin', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ adminUsername: loggedInUsername, token: localStorage.getItem('authToken') || '', targetUser }) });
+    const d = await r.json();
+    if (d.success) { showToast(d.message, 'success'); loadAdminAdmins(); loadAllUsers(); }
+    else showToast(d.message, 'error');
+  } catch(e) { showToast('Gagal mencabut admin.', 'error'); }
+}
+
 async function handleCreateVipAccount() {
-  if (!isAdminUser) return showToast('Akses ditolak!', 'error');
+  if (!isMasterAdmin) return showToast('Admin kedua tidak dapat membuat akun VIP.', 'error');
   const vipUsername = document.getElementById('vip-create-username').value.trim().toLowerCase();
   const vipPassword = document.getElementById('vip-create-password').value.trim();
   const requestLimit = parseInt(document.getElementById('vip-create-days').value);
@@ -14331,7 +14529,7 @@ async function handleCreateVipAccount() {
 }
 
 async function loadVipAccounts() {
-  if (!isAdminUser) return;
+  if (!isMasterAdmin) return;
   try {
     const res = await fetch('/api/admin/get-vip-accounts?username=' + encodeURIComponent(loggedInUsername));
     const data = await res.json();
@@ -14352,6 +14550,7 @@ function copyVipCredentials(username, password) {
 }
 
 async function deleteVipAccount(vipUsername) {
+  if (!isMasterAdmin) return showToast('Admin kedua tidak dapat mengelola akun VIP.', 'error');
   if (!confirm('Hapus akun VIP ' + vipUsername + '?')) return;
   try {
     const res = await fetch('/api/admin/delete-vip-account', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ adminUsername: loggedInUsername, vipUsername }) });
@@ -14362,7 +14561,7 @@ async function deleteVipAccount(vipUsername) {
 }
 
 async function loadAllUsers() {
-  if (!isAdminUser) return showToast('Akses ditolak!', 'error');
+  if (!isMasterAdmin) return showToast('Admin kedua tidak memiliki akses daftar user.', 'error');
   const container = document.getElementById('all-users-list');
   container.innerHTML = '<p style="font-size:11px; color:var(--text-2); text-align:center; padding:8px;">Memuat...</p>';
   try {
@@ -14420,6 +14619,7 @@ function renderUserList() {
 }
 
 async function deleteUserAccount(targetUsername, isTargetAdmin) {
+  if (!isMasterAdmin) return showToast('Admin kedua tidak dapat menghapus akun.', 'error');
   const confirmText = isTargetAdmin ? 'HAPUS ADMIN "' + targetUsername + '"?\\n\\nPermanen!' : 'Hapus akun "' + targetUsername + '"?';
   if (!confirm(confirmText)) return;
   if (isTargetAdmin) { const second = prompt('Ketik "HAPUS" untuk konfirmasi:'); if (second !== 'HAPUS') { showToast('Dibatalkan', 'info'); return; } }
@@ -16060,15 +16260,16 @@ async function sendReactionRchVip(target, emojis) {
   const emojiList = normalizeEmojis(emojis);
   const params = new URLSearchParams();
   params.set('url', target.url);
-  params.set('emoji', emojiList.join(','));
+  // Model V1: API xrina memakai parameter `reaction` (bukan `emoji`) + apikey.
+  params.set('reaction', emojiList.join(','));
   params.set('apikey', XRIINA_API_KEY);
-  const r = await xriinaGet(XRIINA_RCH_VIP_URL + '?' + params.toString(), 'React WhatsApp', 30000);
+  const r = await xriinaGet(XRIINA_RCH_VIP_URL + '?' + params.toString(), 'React WhatsApp V1', 30000);
   const okFlag = r.data ? apiExplicitFlag(r.data) !== false : true;
-  if (!okFlag) throw Object.assign(new Error('Reaction ditolak oleh server React WhatsApp.'), { isSafe: true, upstreamData: r.data });
+  if (!okFlag) throw Object.assign(new Error('Reaction ditolak oleh server React WhatsApp V1.'), { isSafe: true, upstreamData: r.data });
   return {
     success: true,
     status: 200,
-    message: 'Reaction berhasil dikirim.',
+    message: 'Reaction V1 berhasil dikirim (Xrina rch-vip).',
     url: target.url,
     channel_id: target.channel_id,
     post_id: target.post_id,
@@ -16079,7 +16280,8 @@ async function sendReactionRchVip(target, emojis) {
     attempts: 1,
     pow: null,
     quota: null,
-    upstream: r.data
+    upstream: r.data,
+    model: 'v1'
   };
 }
 
@@ -16115,6 +16317,172 @@ async function sendReactionRchV2(target, emojis) {
     emojis: emojiList, channel: null, proxy: null, fp: null, attempts: 1, pow: null,
     quota: (data && data.quota) || null, upstream: data, model: 'v2'
   };
+}
+
+// ====== REACT WHATSAPP MODEL V3 (api-cloud.my.id/tools/rchv2 — jayReact) ======
+const RCH_V3_CREDIT = Object.freeze({
+  Creator: 'BANGGUS OFFICIAL',
+  Saluran: 'https://whatsapp.com/channel/0029VbEuCRu1Hsq1D2Uax53T'
+});
+const RCH_V3_SOURCE_NOTE = [
+  'Creator: BANGGUS OFFICIAL',
+  'Saluran: https://whatsapp.com/channel/0029VbEuCRu1Hsq1D2Uax53T',
+  'Note: error fix sendiri-_-'
+].join('\n');
+const RCH_V3_K = 'sha256:' + crypto.createHash('sha256').update(RCH_V3_SOURCE_NOTE, 'utf8').digest('hex');
+const RCH_V3_LD = 'sha256:' + crypto.createHash('sha256').update(RCH_V3_SOURCE_NOTE + RCH_V3_K, 'utf8').digest('hex');
+const RCH_V3_HD = 'sha256:' + crypto.createHash('sha256').update(RCH_V3_K + RCH_V3_LD + RCH_V3_SOURCE_NOTE, 'utf8').digest('hex');
+const RCH_V3_CREDIT_OK =
+  RCH_V3_K === 'sha256:dac7203a842e269188fb897fc6705dfb69bc97d42e4f8c381f5d7b1c5fc6d4d9' &&
+  RCH_V3_LD === 'sha256:b7f0836395a2485d831f715ea0a7bad595aa5168b66a7a9895860639e2708713' &&
+  RCH_V3_HD === 'sha256:c110cddcfb5f1f16fb3d2a58c8becf512a905b31b84a7220a2a48b18be8483d2';
+function rchV3CreditGuard() {
+  // Menjaga kredit Creator; bila hash referensi tidak sama persis, fungsi tetap dijalankan (tidak memblokir fitur).
+  if (!RCH_V3_CREDIT_OK) console.warn('[React V3] Credit hash referensi tidak identik; model tetap dijalankan.');
+}
+const RCH_V3_MAX_EMOJI = 10;
+function splitGraphemesV3(value) {
+  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+    return [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value)].map(x => x.segment).filter(x => x.trim());
+  }
+  return Array.from(String(value || '')).filter(x => x.trim());
+}
+function normalizeEmojiV3(value) {
+  if (Array.isArray(value)) value = value.join('');
+  if (typeof value !== 'string') throw Object.assign(new Error('Emoji wajib berupa string atau array string.'), { isSafe: true });
+  const result = splitGraphemesV3(value.trim());
+  if (!result.length) throw Object.assign(new Error('Emoji wajib diisi.'), { isSafe: true });
+  if (result.length > RCH_V3_MAX_EMOJI) throw Object.assign(new Error('Emoji maksimal ' + RCH_V3_MAX_EMOJI + '.'), { isSafe: true });
+  return result.join('');
+}
+function normalizeWhatsAppLinkV3(value) {
+  if (typeof value !== 'string' || !value.trim()) throw Object.assign(new Error('Link WhatsApp wajib diisi.'), { isSafe: true });
+  let url;
+  try { url = new URL(value.trim()); } catch (e) { throw Object.assign(new Error('Format link tidak valid.'), { isSafe: true }); }
+  if (!['http:', 'https:'].includes(url.protocol) || !url.hostname.toLowerCase().endsWith('whatsapp.com')) {
+    throw Object.assign(new Error('Link harus berupa URL whatsapp.com.'), { isSafe: true });
+  }
+  const parts = url.pathname.split('/').filter(Boolean);
+  if (parts[0] !== 'channel' || !parts[1] || !parts[2]) {
+    throw Object.assign(new Error('Format link harus https://whatsapp.com/channel/{id}/{post}.'), { isSafe: true });
+  }
+  url.hash = '';
+  return url.toString();
+}
+function parseApiJsonV3(payload) {
+  if (payload && typeof payload === 'object') return payload;
+  const text = String(payload || '').trim();
+  try { return JSON.parse(text); } catch (e) { return { raw: text }; }
+}
+async function sendReactionRchV3(target, emojis) {
+  rchV3CreditGuard();
+  const safeLink = normalizeWhatsAppLinkV3(target.url);
+  const safeEmoji = normalizeEmojiV3(emojis);
+  const params = new URLSearchParams();
+  params.set('link', safeLink);
+  params.set('emoji', safeEmoji);
+  const r = await httpRequestBuffer(RCH_V2_URL + (RCH_V2_URL.includes('?') ? '&' : '?') + params.toString(), {
+    method: 'GET',
+    headers: { Accept: 'application/json', 'User-Agent': 'jay-react-scraper/1.0 (axios)' },
+    timeout: 90000
+  }, 2);
+  const data = parseApiJsonV3(r.body.toString('utf8'));
+  if (r.status < 200 || r.status >= 300 || (data && data.status === false)) {
+    const msg = (data && (data.error || data.message)) || ('HTTP ' + r.status);
+    throw Object.assign(new Error(String(msg)), { isSafe: true, upstreamData: data });
+  }
+  const historyEmojis = Array.isArray(emojis) ? emojis : String(emojis || '').split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+  return {
+    success: true, status: 200,
+    message: 'Reaction berhasil dikirim (Model V3 — ' + RCH_V3_CREDIT.Creator + ').',
+    url: safeLink, channel_id: target.channel_id, post_id: target.post_id,
+    emojis: historyEmojis.length ? historyEmojis : [safeEmoji],
+    channel: null, proxy: null, fp: null, attempts: 1, pow: null,
+    quota: (data && data.quota) || null, upstream: data, model: 'v3'
+  };
+}
+
+// ====== REACT WHATSAPP MODEL V4 (scraper endpoint react-wa.netlify.app) ======
+const RCH_V4_SITE_URL = 'https://react-wa.netlify.app/';
+const RCH_V4_UA = 'WHYA-REACH-CHANNEL-WA/1.0';
+const RCH_V4_TIMEOUT = 25000;
+const RCH_V4_MAX_EMOJIS = 4;
+function splitGraphemesV4(value) {
+  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+    return [...new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(value)].map(i => i.segment);
+  }
+  return Array.from(String(value || ''));
+}
+function validateRchV4Input(link, emoji) {
+  let url;
+  try { url = new URL(String(link || '').trim()); } catch (e) { throw Object.assign(new Error('Format link tidak valid.'), { isSafe: true }); }
+  const allowedHosts = ['whatsapp.com', 'www.whatsapp.com', 'chat.whatsapp.com'];
+  if (url.protocol !== 'https:' || !allowedHosts.includes(url.hostname.toLowerCase())) {
+    throw Object.assign(new Error('Gunakan tautan HTTPS dari domain WhatsApp.'), { isSafe: true });
+  }
+  const uniqueEmojis = [...new Set(splitGraphemesV4(String(emoji || '')).filter(item => /\p{Extended_Pictographic}/u.test(item)))];
+  if (!uniqueEmojis.length) throw Object.assign(new Error('Masukkan minimal satu emoji.'), { isSafe: true });
+  if (uniqueEmojis.length > RCH_V4_MAX_EMOJIS) throw Object.assign(new Error('Maksimal ' + RCH_V4_MAX_EMOJIS + ' emoji unik.'), { isSafe: true });
+  return { link: url.toString(), emojis: uniqueEmojis };
+}
+async function discoverRchV4Endpoint() {
+  const page = await httpRequestBuffer(RCH_V4_SITE_URL, {
+    method: 'GET',
+    headers: { Accept: 'text/html,application/xhtml+xml', 'User-Agent': RCH_V4_UA },
+    timeout: RCH_V4_TIMEOUT
+  }, 2);
+  const html = page.body.toString('utf8');
+  const scripts = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1] || '');
+  const source = scripts.find(s => s.includes('DEFAULT_CONFIG') && s.includes('rchv2'));
+  if (!source) throw Object.assign(new Error('Endpoint tidak dapat diverifikasi dari bundle JavaScript situs.'), { isSafe: true });
+  const match = source.match(/endpoint\s*:\s*["'](https?:\/\/[^"']+)["']/);
+  if (!match) throw Object.assign(new Error('Endpoint ditemukan di bundle, tetapi formatnya tidak dapat dibaca.'), { isSafe: true });
+  const endpoint = new URL(match[1]);
+  if (endpoint.protocol !== 'https:' || !endpoint.hostname) throw Object.assign(new Error('Endpoint hasil bundle tidak aman.'), { isSafe: true });
+  return endpoint;
+}
+async function sendReactionRchV4(target, emojis) {
+  const input = validateRchV4Input(target.url, emojis);
+  const endpoint = await discoverRchV4Endpoint();
+  const params = new URLSearchParams();
+  params.set('link', input.link);
+  params.set('emoji', input.emojis.join(','));
+  const endpointBase = endpoint.toString();
+  const url = endpointBase + (endpointBase.includes('?') ? '&' : '?') + params.toString();
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await httpRequestBuffer(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'User-Agent': RCH_V4_UA },
+        timeout: RCH_V4_TIMEOUT
+      }, 2);
+      const raw = response.body.toString('utf8').replace(/^\uFEFF/, '').trim();
+      let data = null;
+      try { data = JSON.parse(raw); } catch (e) { data = raw ? { raw } : null; }
+      if (response.status >= 200 && response.status < 300 && data && data.status !== false) {
+        return {
+          success: true, status: 200,
+          message: 'Reaction berhasil dikirim (Model V4).',
+          url: input.link, channel_id: target.channel_id, post_id: target.post_id,
+          emojis: input.emojis, channel: null, proxy: null, fp: null, attempts: attempt + 1, pow: null,
+          quota: (data && data.quota) || null, upstream: data, model: 'v4'
+        };
+      }
+      const retryable = response.status === 429 || (data && data.code === 'RATE_LIMITED');
+      lastError = Object.assign(new Error((data && (data.message || data.error)) || ('Provider HTTP ' + response.status)), { isSafe: true, upstreamData: data });
+      if (!retryable || attempt === 1) throw lastError;
+      await new Promise(resolve => setTimeout(resolve, Math.max(1100, Number(data && data.retryAfter || 0) * 1000)));
+    } catch (error) {
+      if (error && error.isSafe) {
+        lastError = error;
+        if (attempt === 1) throw error;
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastError || Object.assign(new Error('Request gagal.'), { isSafe: true });
 }
 
 // ====== VOTE SALURAN MODEL V2 (vote-vip) ======
@@ -16340,6 +16708,22 @@ async function isAdminUsername(username) {
   if (!clean) return false;
   try { const u = await getUserFromDb(clean); return !!(u && u.isAdmin); } catch (e) { return false; }
 }
+// Tingkat admin: 'master' = admin utama, 'sub' = admin kedua (kontrol fitur saja), 'user' = bukan admin.
+function adminLevelOf(u, username) {
+  if (!u || !u.isAdmin) return 'user';
+  if (u.adminLevel === 'master' || u.adminLevel === 'sub') return u.adminLevel;
+  const name = String(username || u.username || '').toLowerCase();
+  return name === MASTER_ADMIN_USERNAME ? 'master' : 'sub';
+}
+async function getAdminLevel(username) {
+  const u = await getUserFromDb(String(username || '').toLowerCase());
+  return adminLevelOf(u, username);
+}
+async function isMasterAdminUsername(username) { return (await getAdminLevel(username)) === 'master'; }
+async function isSubAdminUsername(username) { return (await getAdminLevel(username)) === 'sub'; }
+// true hanya untuk admin utama; admin kedua (sub) ditolak untuk semua operasi VIP/user/admin.
+function masterGate(adminObj, adminUsername) { return !!(adminObj && adminObj.isAdmin && adminLevelOf(adminObj, adminUsername) === 'master'); }
+function adminLevelLabel(level) { return level === 'master' ? 'Admin Utama' : (level === 'sub' ? 'Admin Kedua' : 'User'); }
 async function isAdminSessionFromHeaders(req) {
   const user = String(req.headers['x-auth-user'] || '').toLowerCase();
   const token = String(req.headers['x-auth-token'] || '');
@@ -16391,7 +16775,6 @@ const API_FEATURE_MAP = {
   '/api/channel-vote':            { feature: 'Vote Saluran',     type: 'channel-vote' },
   '/api/whatsapp-react':          { feature: 'React WhatsApp',   type: 'whatsapp-react' },
   '/api/whatsapp-react/daily':    { feature: 'React WhatsApp',   type: 'whatsapp-react' },
-  '/api/whatsapp-channel-check':  { feature: 'React WhatsApp',   type: 'whatsapp-react' },
   '/api/netflix/generate':        { feature: 'Netflix Premium',  type: 'netflix' },
   '/api/netflix/stock':           { feature: 'Netflix Premium',  type: 'netflix' },
   '/api/netflix/history':         { feature: 'Netflix Premium',  type: 'netflix' },
@@ -17867,6 +18250,9 @@ const server = http.createServer(async (req, res) => {
     const msg = 'Terlalu cepat. Coba lagi dalam ' + waitSec + ' detik.';
     return jsonResponse(res, 429, { success: false, status: false, message: msg, error: msg });
   }
+  // Guard hierarki admin: admin kedua hanya boleh Kontrol Akses Fitur; aksi berlebihan dipantau anti-spam.
+  const subGuard = await adminScopeGuard(req, parsedUrl);
+  if (subGuard) return jsonResponse(res, subGuard.status, subGuard.body);
   selfHostCtx.enterWith(selfPublicBase(req));
   trackUserRequest(req, res, parsedUrl);
   res.on('finish', () => {
@@ -19371,41 +19757,6 @@ const server = http.createServer(async (req, res) => {
         return jsonResponse(res, 502, failBody);
       }
 
-    } else if (parsedUrl.pathname === '/api/whatsapp-channel-check' && req.method === 'POST') {
-      let payload; try { payload = JSON.parse(await readBody(req) || '{}'); } catch(e) { return jsonResponse(res,400,{success:false,message:'Format request tidak valid.'}); }
-      const requester = String(payload.username || '').toLowerCase(), token = String(payload.token || '');
-      if (!requester || !(await validateSessionToken(requester, token))) return jsonResponse(res,401,{success:false,message:'Sesi tidak valid. Silakan login ulang.'});
-      if (currentServerStatus !== 'online' && !(await isAdminUsername(requester))) return jsonResponse(res,503,{success:false,message:'Server offline!'});
-      const checkerObj = await getUserFromDb(requester);
-      const checkerIsAdmin = !!(checkerObj && checkerObj.isAdmin);
-      try { await checkFeatureAccessForUser(requester, 'whatsappReact'); }
-      catch(e) { return jsonResponse(res, e.statusCode || 500, { success:false, message:e.message }); }
-      try {
-        assertWhatsAppReactDependency();
-        const result = await inspectChannel(String(payload.url || '').trim());
-        if (!result.success || !result.channel) return jsonResponse(res, 502, { success:false, message:'Informasi saluran tidak dapat diambil. Periksa kembali link saluran.' });
-        const out = { success:true, channel:result.channel, url:result.url };
-        // Info proxy tidak dikirim di respon (disembunyikan dari semua user).
-        return jsonResponse(res, 200, out);
-      } catch(e) { return jsonResponse(res,400,{success:false,message:whatsappReactPublicMessage(e.message, checkerIsAdmin, 'Saluran tidak dapat diperiksa saat ini. Silakan coba lagi nanti.')}); }
-
-    } else if (parsedUrl.pathname === '/api/whatsapp-proxy-check' && req.method === 'POST') {
-      let payload; try { payload = JSON.parse(await readBody(req) || '{}'); } catch(e) { return jsonResponse(res,400,{success:false,message:'Format request tidak valid.'}); }
-      const requester = String(payload.username || '').toLowerCase(), token = String(payload.token || '');
-      if (!requester || !(await validateSessionToken(requester, token))) return jsonResponse(res,401,{success:false,message:'Sesi tidak valid.'});
-      const adminObj = await getUserFromDb(requester);
-      if (!adminObj || !adminObj.isAdmin) return jsonResponse(res,403,{success:false,message:'Fitur cek proxy hanya dapat digunakan admin.'});
-      try {
-        assertWhatsAppReactDependency();
-        let deadlineTimer;
-        const pool = await Promise.race([
-          checkActiveProxies(),
-          new Promise((_, reject) => { deadlineTimer = setTimeout(() => reject(new Error('Pemeriksaan proxy melebihi batas waktu 25 detik. Coba lagi nanti.')), 25000); }),
-        ]).finally(() => clearTimeout(deadlineTimer));
-        const safePool = pool.activeProxies.map(x => ({ id:x.id, masked:x.masked, latencyMs:x.latencyMs, quota:x.quota }));
-        return jsonResponse(res,200,{success:true,summary:pool.summary,activeProxies:safePool,inactive:pool.inactive.map(x=>({id:x.id,masked:x.masked,reason:x.reason}))});
-      } catch(e) { return jsonResponse(res,502,{success:false,message:e.message || 'Pemeriksaan proxy gagal.'}); }
-
     } else if (parsedUrl.pathname === '/api/whatsapp-react/daily' && req.method === 'GET') {
       // Status batas harian React WhatsApp (2x/hari untuk semua user termasuk VIP).
       const username = String(parsedUrl.searchParams.get('username') || '').toLowerCase();
@@ -19428,7 +19779,7 @@ const server = http.createServer(async (req, res) => {
       if (currentServerStatus !== 'online' && !(await isAdminUsername(requester))) return jsonResponse(res,503,{success:false,message:'Server offline!'});
       const channelUrl = String(payload.url || '').trim();
       const emojiInput = String(payload.emojis || '❤️ 👍').trim() || '❤️ 👍';
-      const wrModel = String(payload.model || 'v1').toLowerCase() === 'v2' ? 'v2' : 'v1';
+      const wrModel = ['v1', 'v2', 'v3', 'v4'].includes(String(payload.model || '').toLowerCase()) ? String(payload.model).toLowerCase() : 'v1';
       try { parseChannelPostUrl(channelUrl); } catch(e) { return jsonResponse(res,400,{success:false,message:e.message || 'URL saluran tidak valid.'}); }
       // Cek batas harian 2x sebelum limit request dipakai, supaya user yang sudah habis jatah harian
       // tidak kehilangan poin request VIP-nya.
@@ -19464,7 +19815,7 @@ const server = http.createServer(async (req, res) => {
         try {
           const oid = generateOrderId('WR');
           const order = { orderId:oid, username:requester, type:'whatsapp-react',
-            detail:'React WhatsApp ' + ((typeof wrModel !== 'undefined' && wrModel === 'v2') ? 'V2' : 'V1') + ' • ' + channelUrl + ' • ' + ((emojis && emojis.length) ? emojis.join(' ') : emojiInput),
+            detail:'React WhatsApp V' + String(wrModel || 'v1').replace('v', '').toUpperCase() + ' • ' + channelUrl + ' • ' + ((emojis && emojis.length) ? emojis.join(' ') : emojiInput),
             result:resultText, status: ok ? 'success' : 'failed', timestamp:Date.now(), quotaEntry:quota.quotaEntry };
           const proxyLabel = whatsappReactProxyLabel(proxy);
           if (proxyLabel) order.adminProxy = proxyLabel; // hanya ditampilkan di Panel Admin
@@ -19476,10 +19827,12 @@ const server = http.createServer(async (req, res) => {
       try {
         const target = parseChannelPostUrl(channelUrl);
         const model = (typeof wrModel !== 'undefined' ? wrModel : 'v1');
-        const result = model === 'v2'
-          ? await sendReactionRchV2(target, emojiInput)
-          : await sendReactionRchVip(target, emojiInput);
-        markServiceUp('whatsappReact', { label: model === 'v2' ? 'React WhatsApp V2' : 'React WhatsApp' });
+        let result;
+        if (model === 'v2') result = await sendReactionRchV2(target, emojiInput);
+        else if (model === 'v3') result = await sendReactionRchV3(target, emojiInput);
+        else if (model === 'v4') result = await sendReactionRchV4(target, emojiInput);
+        else result = await sendReactionRchVip(target, emojiInput);
+        markServiceUp('whatsappReact', { label: 'React WhatsApp ' + model.toUpperCase() });
         if (!result.success) {
           markServiceDown('whatsappReact', safeErr(result.message || 'Reaction gagal dikirim.'), { label:'React WhatsApp' });
           let refilled = false; try { refilled = await refillQuotaIfNeeded(requester, quota.quotaEntry); } catch(e) {}
@@ -19493,7 +19846,7 @@ const server = http.createServer(async (req, res) => {
         const oid = await saveHistory(true, 'Reaction berhasil dikirim ' + (result.emojis || []).join(' '), result.emojis, result.proxy);
         const out = { success:true, orderId:oid, emojis:result.emojis || [], channel:result.channel || null,
           result: { orderId: oid, emojis: result.emojis || [], channel: result.channel || null, url: channelUrl },
-          message: 'React WhatsApp ' + (model === 'v2' ? 'V2' : 'V1') + ' berhasil dikirim. Limit Request terpakai 10 request.',
+          message: 'React WhatsApp ' + model.toUpperCase() + ' berhasil dikirim. Limit Request terpakai 10 request.',
           quotaInfo: await buildQuotaInfo() };
         if (isAdminReq) { out.upstreamMessage = result.message || ''; }
         return jsonResponse(res,200,out);
@@ -20700,12 +21053,80 @@ const server = http.createServer(async (req, res) => {
       }
       jsonResponse(res, 200, { success: true, id: cid });
 
+    } else if (parsedUrl.pathname === '/api/admin/admins' && req.method === 'GET') {
+      // Daftar admin + status peringatan spam. Khusus admin utama.
+      const username = String(parsedUrl.searchParams.get('username') || '').toLowerCase();
+      const token = parsedUrl.searchParams.get('token') || '';
+      if (!(await validateSessionToken(username, token))) return jsonResponse(res, 401, { success:false, message:'Sesi tidak valid.' });
+      const masterObj = await getUserFromDb(username);
+      if (!masterObj || adminLevelOf(masterObj, username) !== 'master') return jsonResponse(res, 403, { success:false, message:'Khusus admin utama.' });
+      const allUsers = await getAllUsersFromDb();
+      const admins = [];
+      for (const [uname, udata] of Object.entries(allUsers)) {
+        if (!udata || !udata.isAdmin) continue;
+        let activity = {};
+        try { const snap = await get(child(ref(db), 'adminActivity/' + uname)); activity = snap.exists() ? (snap.val() || {}) : {}; } catch (e) {}
+        admins.push({
+          username: uname,
+          adminLevel: adminLevelOf(udata, uname),
+          createdAt: Number(udata.createdAt || 0),
+          createdBy: String(udata.createdBy || ''),
+          warnings: Number(activity.warnings || 0),
+          lastWarnAt: Number(activity.lastWarnAt || 0),
+          revokedAt: Number(udata.adminRevokedAt || 0),
+          revokeReason: String(udata.adminRevokeReason || '')
+        });
+      }
+      admins.sort((a, b) => (a.adminLevel === 'master' ? -1 : 1) - (b.adminLevel === 'master' ? -1 : 1));
+      jsonResponse(res, 200, { success:true, admins, master: MASTER_ADMIN_USERNAME });
+
+    } else if (parsedUrl.pathname === '/api/admin/create-admin' && req.method === 'POST') {
+      // Admin utama membuat akun admin kedua (kontrol fitur saja).
+      const body = await readBody(req);
+      const p = JSON.parse(body || '{}');
+      const masterName = String(p.adminUsername || p.username || '').toLowerCase();
+      const masterObj = await getUserFromDb(masterName);
+      if (!masterObj || adminLevelOf(masterObj, masterName) !== 'master') return jsonResponse(res, 403, { success:false, message:'Hanya admin utama yang dapat membuat akun admin.' });
+      const targetUser = String(p.targetUsername || '').trim().toLowerCase();
+      const targetPassword = String(p.targetPassword || '');
+      if (!/^[a-z0-9_]{3,24}$/.test(targetUser)) return jsonResponse(res, 400, { success:false, message:'Username admin 3-24 karakter: huruf kecil, angka, atau underscore.' });
+      if (targetUser === MASTER_ADMIN_USERNAME) return jsonResponse(res, 400, { success:false, message:'Username ini dipakai admin utama.' });
+      if (targetPassword.length < 4) return jsonResponse(res, 400, { success:false, message:'Password minimal 4 karakter.' });
+      if (await getUserFromDb(targetUser)) return jsonResponse(res, 400, { success:false, message:'Username sudah terdaftar!' });
+      const now = Date.now();
+      const record = {
+        password: targetPassword, isAdmin: true, adminLevel: 'sub', adminRole: 'kontrol-fitur',
+        accountTier: 'user', isVipAccount: false, activatedEmails: [], bonusQuota: 0,
+        baseQuota: BASE_QUOTA, requestLimit: SUB_ADMIN_DEFAULT_REQUEST_LIMIT,
+        lastResetTime: now, vipUntil: 0, requestExhaustedAt: 0,
+        createdBy: masterName, createdAt: now
+      };
+      await saveUserToDb(targetUser, record);
+      try { await ensureUserApiKeySafe(targetUser, record); } catch (e) {}
+      jsonResponse(res, 200, { success:true, message:'Admin kedua "' + targetUser + '" dibuat. Hak: Kontrol Akses Fitur saja.', username: targetUser, adminLevel: 'sub', requestLimit: SUB_ADMIN_DEFAULT_REQUEST_LIMIT });
+
+    } else if (parsedUrl.pathname === '/api/admin/revoke-admin' && req.method === 'POST') {
+      // Admin utama mencabut admin kedua -> akun menjadi user biasa, limit request 20.
+      const body = await readBody(req);
+      const p = JSON.parse(body || '{}');
+      const masterName = String(p.adminUsername || p.username || '').toLowerCase();
+      const masterObj = await getUserFromDb(masterName);
+      if (!masterObj || adminLevelOf(masterObj, masterName) !== 'master') return jsonResponse(res, 403, { success:false, message:'Hanya admin utama yang dapat mencabut masa admin.' });
+      const target = String(p.targetUser || '').toLowerCase();
+      if (!target) return jsonResponse(res, 400, { success:false, message:'Target admin wajib diisi.' });
+      if (target === MASTER_ADMIN_USERNAME) return jsonResponse(res, 400, { success:false, message:'Admin utama tidak dapat dicabut.' });
+      const targetObj = await getUserFromDb(target);
+      if (!targetObj || !targetObj.isAdmin) return jsonResponse(res, 404, { success:false, message:'Akun tersebut bukan admin.' });
+      const result = await demoteAdminToUser(target, 'dicabut oleh admin utama', masterName);
+      if (!result.ok) return jsonResponse(res, 404, { success:false, message:result.message || 'Gagal mencabut admin.' });
+      jsonResponse(res, 200, { success:true, message:'Masa admin "' + target + '" dicabut. Kini user biasa dengan ' + SUB_ADMIN_DEFAULT_REQUEST_LIMIT + ' request.', username: target, requestLimit: SUB_ADMIN_DEFAULT_REQUEST_LIMIT });
+
     } else if (parsedUrl.pathname === '/api/admin/create-vip-account' && req.method === 'POST') {
       const body = await readBody(req);
       const { adminUsername, vipUsername, vipPassword, requestLimit, tier } = JSON.parse(body);
       const newTier = normalizeAdminTier(tier, 'vip');
       const adminObj = await getUserFromDb(String(adminUsername || '').toLowerCase());
-      if (!adminObj || !adminObj.isAdmin) return jsonResponse(res, 403, { success: false, message: 'Akses ditolak!' });
+      if (!masterGate(adminObj, adminUsername)) return jsonResponse(res, 403, { success: false, message: 'Hanya admin utama yang dapat membuat akun VIP.' });
       const cleanVipUser = String(vipUsername || '').toLowerCase().trim();
       const limit = parseInt(requestLimit);
       if (!cleanVipUser || !vipPassword || !Number.isFinite(limit)) return jsonResponse(res, 400, { success: false, message: 'Username, password, dan limit request wajib!' });
@@ -20721,7 +21142,7 @@ const server = http.createServer(async (req, res) => {
     } else if (parsedUrl.pathname === '/api/admin/get-vip-accounts' && req.method === 'GET') {
       const username = parsedUrl.searchParams.get('username');
       const adminObj = username ? await getUserFromDb(username.toLowerCase()) : null;
-      if (!adminObj || !adminObj.isAdmin) return jsonResponse(res, 403, { success: false, message: 'Akses ditolak!' });
+      if (!masterGate(adminObj, username)) return jsonResponse(res, 403, { success: false, message: 'Admin kedua tidak dapat melihat daftar akun VIP.' });
       const vipAccounts = await getVipAccountsFromDb();
       const enriched = {};
       const now = Date.now();
@@ -20736,7 +21157,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const { adminUsername, vipUsername } = JSON.parse(body);
       const adminObj = await getUserFromDb(String(adminUsername || '').toLowerCase());
-      if (!adminObj || !adminObj.isAdmin) return jsonResponse(res, 403, { success: false, message: 'Akses ditolak!' });
+      if (!masterGate(adminObj, adminUsername)) return jsonResponse(res, 403, { success: false, message: 'Hanya admin utama yang dapat mengelola akun VIP.' });
       const cleanVipUser = vipUsername.toLowerCase();
       await deleteUserFromDb(cleanVipUser);
       const vipAccounts = await getVipAccountsFromDb();
@@ -20749,7 +21170,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const { adminUsername, targetUsername } = JSON.parse(body);
       const adminObj = await getUserFromDb(String(adminUsername || '').toLowerCase());
-      if (!adminObj || !adminObj.isAdmin) return jsonResponse(res, 403, { success: false, message: 'Akses ditolak!' });
+      if (!masterGate(adminObj, adminUsername)) return jsonResponse(res, 403, { success: false, message: 'Hanya admin utama yang dapat menghapus akun.' });
       const cleanTarget = String(targetUsername || '').toLowerCase();
       if (cleanTarget === String(adminUsername || '').toLowerCase()) return jsonResponse(res, 400, { success: false, message: 'Tidak dapat hapus akun sendiri!' });
       if (cleanTarget === 'adminbaguss') return jsonResponse(res, 400, { success: false, message: 'Admin utama tidak dapat dihapus!' });
@@ -20809,7 +21230,7 @@ const server = http.createServer(async (req, res) => {
     } else if (parsedUrl.pathname === '/api/admin/get-all-users') {
       const username = parsedUrl.searchParams.get('username');
       const adminObj = username ? await getUserFromDb(username.toLowerCase()) : null;
-      if (!adminObj || !adminObj.isAdmin) return jsonResponse(res, 403, { success: false, message: 'Akses ditolak!' });
+      if (!masterGate(adminObj, username)) return jsonResponse(res, 403, { success: false, message: 'Admin kedua tidak dapat melihat daftar user.' });
       const allUsers = await getAllUsersFromDb();
       const now = Date.now();
       const twentyFourHours = 24 * 60 * 60 * 1000;
@@ -20819,7 +21240,7 @@ const server = http.createServer(async (req, res) => {
         const bonusQuota = udata.bonusQuota || 0;
         const s = userRequestStats(udata);
         const isExhausted = !udata.isAdmin && s.remainingRequests <= 0;
-        return { username: uname, email: udata.email || '-', isAdmin: !!udata.isAdmin, isVip: !!isVip, vipUntil: udata.vipUntil || 0, usedQuota, bonusQuota, totalQuota: (udata.baseQuota || BASE_QUOTA) + bonusQuota, usedRequests: s.usedRequests, totalRequests: s.totalRequests, remainingRequests: s.remainingRequests, bonusRequests: s.bonusRequests, isExhausted, isResetDue: false, activatedEmails: udata.activatedEmails || [], isVipAccount: !!udata.isVipAccount };
+        return { username: uname, email: udata.email || '-', isAdmin: !!udata.isAdmin, adminLevel: adminLevelOf(udata, uname), isVip: !!isVip, vipUntil: udata.vipUntil || 0, usedQuota, bonusQuota, totalQuota: (udata.baseQuota || BASE_QUOTA) + bonusQuota, usedRequests: s.usedRequests, totalRequests: s.totalRequests, remainingRequests: s.remainingRequests, bonusRequests: s.bonusRequests, isExhausted, isResetDue: false, activatedEmails: udata.activatedEmails || [], isVipAccount: !!udata.isVipAccount };
       });
       userList.sort((a, b) => { if (a.isAdmin !== b.isAdmin) return a.isAdmin ? -1 : 1; if (a.isVip !== b.isVip) return a.isVip ? -1 : 1; return a.username.localeCompare(b.username); });
       const stats = { total: userList.length, admins: userList.filter(u => u.isAdmin).length, vips: userList.filter(u => u.isVip).length, regulars: userList.filter(u => !u.isAdmin && !u.isVip).length, resetDue: 0, exhausted: userList.filter(u => u.isExhausted).length };
@@ -20897,7 +21318,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const { status, username } = JSON.parse(body);
       const userObj = username ? await getUserFromDb(username.toLowerCase()) : null;
-      if (!userObj || !userObj.isAdmin) return jsonResponse(res, 403, { success: false });
+      if (!masterGate(userObj, username)) return jsonResponse(res, 403, { success: false, message: 'Kontrol status server hanya untuk admin utama.' });
       await saveServerStatusToDb(status);
       if (status !== currentServerStatus) {
         if (status === 'offline') pushInBackground({ title: 'Server Offline', body: 'Server sedang offline. Generator dinonaktifkan.', tag: 'status', type: 'status', force: true, url: '/' }, { category: 'status' });
@@ -20909,7 +21330,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const { username, targetUser, requestLimit, tier } = JSON.parse(body);
       const adminObj = await getUserFromDb(username.toLowerCase());
-      if (!adminObj || !adminObj.isAdmin) return jsonResponse(res, 403, { success: false, message: 'Akses ditolak.' });
+      if (!masterGate(adminObj, username)) return jsonResponse(res, 403, { success: false, message: 'Admin kedua tidak dapat mengatur VIP/Plus/Pro.' });
       const newTier = normalizeAdminTier(tier, 'vip');
       const cleanTarget = String(targetUser || '').toLowerCase();
       const limit = parseInt(requestLimit);
@@ -20931,7 +21352,7 @@ const server = http.createServer(async (req, res) => {
     } else if (parsedUrl.pathname === '/api/admin/get-vip-list') {
       const username = parsedUrl.searchParams.get('username');
       const userObj = username ? await getUserFromDb(username.toLowerCase()) : null;
-      if (!userObj || !userObj.isAdmin) return jsonResponse(res, 403, { success: false });
+      if (!masterGate(userObj, username)) return jsonResponse(res, 403, { success: false, message: 'Admin kedua tidak dapat melihat daftar akun VIP.' });
       const allUsers = await getAllUsersFromDb();
       const vipUsers = {};
       const now = Date.now();
@@ -20945,7 +21366,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const { username, targetUser, tier } = JSON.parse(body);
       const adminObj = await getUserFromDb(String(username || '').toLowerCase());
-      if (!adminObj || !adminObj.isAdmin) return jsonResponse(res, 403, { success: false, message: 'Akses ditolak.' });
+      if (!masterGate(adminObj, username)) return jsonResponse(res, 403, { success: false, message: 'Admin kedua tidak dapat mengatur tier akun.' });
       const cleanTarget = String(targetUser || '').toLowerCase();
       const targetObj = await getUserFromDb(cleanTarget);
       if (!targetObj) return jsonResponse(res, 400, { success: false, message: 'User target tidak ditemukan!' });
@@ -20962,7 +21383,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const { username, targetUser } = JSON.parse(body);
       const adminObj = await getUserFromDb(username.toLowerCase());
-      if (!adminObj || !adminObj.isAdmin) return jsonResponse(res, 403, { success: false });
+      if (!masterGate(adminObj, username)) return jsonResponse(res, 403, { success: false, message: 'Admin kedua tidak dapat mencabut VIP.' });
       const cleanTarget = targetUser.toLowerCase();
       const targetObj = await getUserFromDb(cleanTarget);
       if (targetObj) { targetObj.vipUntil = 0; targetObj.isVipAccount = false; targetObj.accountTier = 'user'; targetObj.baseQuota = BASE_QUOTA; targetObj.bonusQuota = 0; targetObj.requestLimit = 20; targetObj.activatedEmails = []; targetObj.requestExhaustedAt = 0; await saveUserToDb(cleanTarget, targetObj); }
@@ -21186,7 +21607,7 @@ const server = http.createServer(async (req, res) => {
       const totalCount = (existingUser.baseQuota || BASE_QUOTA) + (existingUser.bonusQuota || 0);
       const isVipActive = isVipActiveUser(existingUser);
       const sessionApiKey = await ensureUserApiKeySafe(cleanUser, existingUser); // hanya diberikan setelah sesi tervalidasi
-      jsonResponse(res, 200, { success: true, apiKey: sessionApiKey, username: cleanUser, isAdmin: existingUser.isAdmin, usedQuota: usedCount, bonusQuota: existingUser.bonusQuota || 0, totalQuota: (existingUser.baseQuota || BASE_QUOTA) + (existingUser.bonusQuota || 0), isVip: isVipActive, isCreator:!!(existingUser.isCreator && existingUser.creatorActive), accountTier:accountTierOf(existingUser), creatorBalance:Number(existingUser.creatorBalance||0), vipUntil: existingUser.vipUntil || 0, avatar: existingUser.avatar || '', referralCode: existingUser.referralCode || '', referralUsed: !!existingUser.referralUsed, serverStatus: currentServerStatus });
+      jsonResponse(res, 200, { success: true, apiKey: sessionApiKey, username: cleanUser, isAdmin: existingUser.isAdmin, adminLevel: adminLevelOf(existingUser, cleanUser), usedQuota: usedCount, bonusQuota: existingUser.bonusQuota || 0, totalQuota: (existingUser.baseQuota || BASE_QUOTA) + (existingUser.bonusQuota || 0), isVip: isVipActive, isCreator:!!(existingUser.isCreator && existingUser.creatorActive), accountTier:accountTierOf(existingUser), creatorBalance:Number(existingUser.creatorBalance||0), vipUntil: existingUser.vipUntil || 0, avatar: existingUser.avatar || '', referralCode: existingUser.referralCode || '', referralUsed: !!existingUser.referralUsed, serverStatus: currentServerStatus });
 
     } else if (parsedUrl.pathname === '/api/auth/logout' && req.method === 'POST') {
       const body = await readBody(req);
@@ -21253,7 +21674,7 @@ const server = http.createServer(async (req, res) => {
           const isVipActive = isVipActiveUser(existingUser);
           const fakeAuthToken = adminToken || await createSessionToken(cleanUser);
           const loginApiKey = await ensureUserApiKeySafe(cleanUser); // akun lama otomatis dibuatkan key saat login
-          return jsonResponse(res, 200, { success: true, message: 'Login berhasil!', apiKey: loginApiKey, username: cleanUser, isAdmin: existingUser.isAdmin, usedQuota: usedCount, bonusQuota: existingUser.bonusQuota || 0, totalQuota: (existingUser.baseQuota || BASE_QUOTA) + (existingUser.bonusQuota || 0), isVip: isVipActive, isCreator:!!(existingUser.isCreator && existingUser.creatorActive), accountTier:accountTierOf(existingUser), creatorBalance:Number(existingUser.creatorBalance||0), vipUntil: existingUser.vipUntil || 0, avatar: existingUser.avatar || '', referralCode: existingUser.referralCode || await ensureUserReferralCode(cleanUser, existingUser), referralUsed: !!existingUser.referralUsed, serverStatus: currentServerStatus, token: fakeAuthToken });
+          return jsonResponse(res, 200, { success: true, message: 'Login berhasil!', apiKey: loginApiKey, username: cleanUser, isAdmin: existingUser.isAdmin, adminLevel: adminLevelOf(existingUser, cleanUser), usedQuota: usedCount, bonusQuota: existingUser.bonusQuota || 0, totalQuota: (existingUser.baseQuota || BASE_QUOTA) + (existingUser.bonusQuota || 0), isVip: isVipActive, isCreator:!!(existingUser.isCreator && existingUser.creatorActive), accountTier:accountTierOf(existingUser), creatorBalance:Number(existingUser.creatorBalance||0), vipUntil: existingUser.vipUntil || 0, avatar: existingUser.avatar || '', referralCode: existingUser.referralCode || await ensureUserReferralCode(cleanUser, existingUser), referralUsed: !!existingUser.referralUsed, serverStatus: currentServerStatus, token: fakeAuthToken });
         }
         return jsonResponse(res, 401, { success: false, message: 'Username atau password salah!' });
       }
