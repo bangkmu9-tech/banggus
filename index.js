@@ -114,9 +114,9 @@ function userVipRemainingRequests(u) {
 }
 
 // ====== BATAS HARIAN REACT WHATSAPP ======
-// Maksimal 2x pemakaian per hari untuk SEMUA user (VIP TIDAK bisa bypass batas ini).
+// Maksimal 5x pemakaian per hari untuk SEMUA user (VIP TIDAK bisa bypass batas ini).
 // Admin panel tetap tanpa batas, mengikuti kebijakan fitur lain. Reset otomatis tiap pukul 00:00 WIB.
-const WHATSAPP_REACT_DAILY_LIMIT = 2;
+const WHATSAPP_REACT_DAILY_LIMIT = 5;
 // Batas harian seluruh layanan Suntik Sosmed (Likes, Followers, Views TikTok), termasuk akun VIP.
 const SUNTIK_SOSMED_DAILY_LIMIT = 2;
 
@@ -429,7 +429,7 @@ async function checkCinemaAccess(username) {
   const totalQuota = Number(userObj.baseQuota || BASE_QUOTA) + Number(userObj.bonusQuota || 0);
   const isVipActive = isVipActiveUser(userObj);
   if ((!feature.enabled || normalizeAccessTier(feature.tier)==='disabled') && !userObj.isAdmin) throw Object.assign(new Error('Fitur Nonton Film sedang dinonaktifkan admin.'), { statusCode: 403 });
-  if (!userMatchesAccessTier(userObj, feature.tier || (feature.vipOnly?'vip':'all')) && !userObj.isAdmin) throw Object.assign(new Error('Nonton Film hanya tersedia untuk '+accessTierLabel(feature.tier || (feature.vipOnly?'vip':'all'))+'.'), { statusCode: 403 });
+  if (!userMatchesAccessTier(userObj, feature.tier || (feature.vipOnly?'vip':'all')) && !userObj.isAdmin) throw Object.assign(new Error('Nonton Film hanya untuk '+accessTierLabel(feature.tier || (feature.vipOnly?'vip':'all'))+'.'), { statusCode: 403 });
   const needsUnlock = !!((feature.vipOnly || normalizeAccessTier(feature.tier)==='vip') && !isVipActive && !userObj.isAdmin);
   if (feature.regularOnly && isVipActive && !userObj.isAdmin) throw Object.assign(new Error('Fitur Nonton Film khusus user biasa (non-VIP). VIP tidak memakai fitur ini.'), { statusCode: 403 });
   return { userObj, feature, isVipActive, usedQuota, totalQuota, needsUnlock };
@@ -483,7 +483,7 @@ async function checkFeatureAccessForUser(username, featureId) {
   const totalQuota = Number(userObj.baseQuota || BASE_QUOTA) + Number(userObj.bonusQuota || 0);
   const isVipActive = isVipActiveUser(userObj);
   if ((!feature.enabled || normalizeAccessTier(feature.tier)==='disabled') && !userObj.isAdmin) throw Object.assign(new Error('Fitur sedang dinonaktifkan admin.'), { statusCode: 403 });
-  if (!userMatchesAccessTier(userObj, feature.tier || (feature.vipOnly?'vip':'all')) && !userObj.isAdmin) throw Object.assign(new Error('Fitur ini hanya tersedia untuk '+accessTierLabel(feature.tier || (feature.vipOnly?'vip':'all'))+'.'), { statusCode: 403 });
+  if (!userMatchesAccessTier(userObj, feature.tier || (feature.vipOnly?'vip':'all')) && !userObj.isAdmin) throw Object.assign(new Error('Fitur ini hanya untuk '+accessTierLabel(feature.tier || (feature.vipOnly?'vip':'all'))+'.'), { statusCode: 403 });
   return { userObj, feature, isVipActive, usedQuota, totalQuota };
 }
 
@@ -517,7 +517,7 @@ async function checkApiAccess(apiPath, username) {
   await checkAndExpireBonusQuota(clean);
   const u = await getUserFromDb(clean);
   if (u && (u.isAdmin || userMatchesAccessTier(u,tier))) return;
-  throw Object.assign(safeErr(tier==='disabled'?'API ini sedang dinonaktifkan admin.':'API ini hanya tersedia untuk '+accessTierLabel(tier)+'.'), { statusCode: 403 });
+  throw Object.assign(safeErr(tier==='disabled'?'API ini sedang dinonaktifkan admin.':'API ini hanya untuk '+accessTierLabel(tier)+'.'), { statusCode: 403 });
 }
 // Jalur /api/bangguss-rest/ memakai nama action; disamakan dengan endpoint v5 agar tidak bisa dilewati.
 const API_ACTION_PATHS = { 'send-link': '/api/alightmotion/v5/magiclink', 'verify-link': '/api/alightmotion/v5/verifikasi' };
@@ -609,7 +609,7 @@ async function consumeFeatureQuota(username, featureId) {
   const usedQuota = userObj.activatedEmails ? userObj.activatedEmails.length : 0;
   const totalQuota = Number(userObj.baseQuota || BASE_QUOTA) + Number(userObj.bonusQuota || 0);
   const isVipActive = isVipActiveUser(userObj);
-  if (!userMatchesAccessTier(userObj, feature.tier || (feature.vipOnly?'vip':'all')) && !userObj.isAdmin) throw Object.assign(new Error('Fitur ini hanya tersedia untuk '+accessTierLabel(feature.tier || (feature.vipOnly?'vip':'all'))+'.'), { statusCode: 403 });
+  if (!userMatchesAccessTier(userObj, feature.tier || (feature.vipOnly?'vip':'all')) && !userObj.isAdmin) throw Object.assign(new Error('Fitur ini hanya untuk '+accessTierLabel(feature.tier || (feature.vipOnly?'vip':'all'))+'.'), { statusCode: 403 });
   if (!userObj.isAdmin && usedQuota >= totalQuota) throw Object.assign(new Error('Limit request habis!'), { statusCode: 403 });
   const quotaEntry = featureId + '_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
   if (!userObj.isAdmin) {
@@ -635,7 +635,7 @@ async function consumeFeatureQuotaN(username, featureId, n) {
   const usedQuota = userObj.activatedEmails ? userObj.activatedEmails.length : 0;
   const totalQuota = Number(userObj.baseQuota || BASE_QUOTA) + Number(userObj.bonusQuota || 0);
   const isVipActive = isVipActiveUser(userObj);
-  if (!userMatchesAccessTier(userObj, feature.tier || (feature.vipOnly?'vip':'all')) && !userObj.isAdmin) throw Object.assign(new Error('Fitur ini hanya tersedia untuk '+accessTierLabel(feature.tier || (feature.vipOnly?'vip':'all'))+'.'), { statusCode: 403 });
+  if (!userMatchesAccessTier(userObj, feature.tier || (feature.vipOnly?'vip':'all')) && !userObj.isAdmin) throw Object.assign(new Error('Fitur ini hanya untuk '+accessTierLabel(feature.tier || (feature.vipOnly?'vip':'all'))+'.'), { statusCode: 403 });
   if (!userObj.isAdmin) {
     if (usedQuota >= totalQuota) throw Object.assign(new Error('Limit request habis!'), { statusCode: 403 });
     if (totalQuota - usedQuota < need) throw Object.assign(new Error('Limit request tidak cukup! Butuh ' + (need * 10) + ' limit request untuk ' + need + ' akun, sisa kamu ' + ((totalQuota - usedQuota) * 10) + '.'), { statusCode: 403 });
@@ -672,7 +672,7 @@ async function refillQuotaEntries(username, entries) {
   } catch (e) { console.error('[LIMIT REFILL] Error:', e.message); return 0; }
 }
 
-// ====== LIMIT HARIAN REACT WHATSAPP (2x/hari, berlaku juga untuk VIP) ======
+// ====== LIMIT HARIAN REACT WHATSAPP (5x/hari, berlaku juga untuk VIP) ======
 // Tanggal memakai zona WIB (UTC+7) agar reset tepat pukul 00:00 waktu Indonesia.
 function waReactDayKey() {
   return new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -1838,8 +1838,167 @@ async function saveServerStatusToDb(status) { await set(ref(db, `settings/server
 async function getUserFromDb(username) {
   if (!username) return null;
   const snapshot = await get(child(ref(db), `users/${username}`));
-  return snapshot.exists() ? snapshot.val() : null;
+  if (!snapshot.exists()) return null;
+  const user = snapshot.val();
+  // Masa aktif / limit hadiah habis -> otomatis kembali jadi user biasa saat akun dibaca.
+  if (user.giftLimit && giftLimitEnded(user, Date.now())) return (await endGiftLimit(username)) || user;
+  return user;
 }
+// ====== GIVE LIMIT REQUEST (khusus pengirim Plus / Pro) ======
+// Penerima menjadi VIP (bukan Plus/Pro) sampai masa aktif habis ATAU limit hadiahnya habis.
+// 1 poin limit = 10 request.
+const GIFT_LIMIT_MIN = 300;
+const GIFT_LIMIT_MAX = 1000;
+const GIFT_DAYS_MIN = 3;
+const GIFT_DAYS_MAX = 15;
+// true = limit yang dikirim dipotong dari sisa limit pengirim. false = pengirim tidak dipotong.
+const GIFT_LIMIT_DEDUCT_SENDER = true;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function usedUnitsOf(u) { return u && u.activatedEmails ? u.activatedEmails.length : 0; }
+function canGiveLimit(u) {
+  if (!u || u.isAdmin) return false;
+  const t = String(u.accountTier || '').toLowerCase();
+  return (t === 'plus' || t === 'pro') && isVipActiveUser(u);
+}
+function giftLimitEnded(u, now) {
+  const g = u && u.giftLimit;
+  if (!g) return null;
+  if (now >= Number(g.expiresAt || 0)) return 'expired';
+  if (usedUnitsOf(u) >= Number(g.setBase || 0) + Math.max(0, Number(u.baseQuota || 0) - Number(g.setBase || 0))) return 'used';
+  return null;
+}
+// Mengubah object user penerima menjadi VIP. Kondisi sebelumnya disimpan agar bisa dipulihkan.
+function applyGiftToUser(u, gift) {
+  const used = usedUnitsOf(u);
+  const prevBase = Number(u.baseQuota || BASE_QUOTA);
+  const bonus = Number(u.bonusQuota || 0);
+  const spill = Math.min(bonus, Math.max(0, used - prevBase)); // bonus redeem yang sudah terpakai
+  u.giftLimit = Object.assign({}, gift, { prevBase, prevUsed: used, spill, setBase: used + gift.units, prevRequestLimit: Number(u.requestLimit || 0) });
+  u.baseQuota = used + gift.units;
+  u.bonusQuota = bonus - spill;
+  u.requestLimit = gift.units * 10;
+  u.requestExhaustedAt = 0;
+  u.accountTier = 'vip';
+  u.isVipAccount = true;
+  return u;
+}
+// Mengembalikan penerima menjadi user biasa. Limit yang dibeli selama masa hadiah tetap dipertahankan.
+function removeGiftFromUser(u) {
+  const g = u.giftLimit;
+  const used = usedUnitsOf(u);
+  const consumed = Math.min(Number(g.units || 0), Math.max(0, used - Number(g.prevUsed || 0)));
+  const extra = Math.max(0, Number(u.baseQuota || 0) - Number(g.setBase || 0));
+  u.baseQuota = Number(g.prevBase || BASE_QUOTA) + consumed + extra;
+  u.bonusQuota = Number(u.bonusQuota || 0) + Number(g.spill || 0);
+  u.requestLimit = Number(g.prevRequestLimit || 0) + extra * 10;
+  u.requestExhaustedAt = used >= u.baseQuota + u.bonusQuota ? Date.now() : 0;
+  if (!extra) { u.accountTier = 'user'; u.isVipAccount = false; }
+  delete u.giftLimit;
+  return u;
+}
+async function endGiftLimit(username) {
+  let reason = null;
+  const tx = await runTransaction(ref(db, 'users/' + username), u => {
+    reason = null;
+    if (!u || !u.giftLimit) return u;
+    reason = giftLimitEnded(u, Date.now());
+    return reason ? removeGiftFromUser(u) : u;
+  }, { applyLocally: false });
+  const user = tx.snapshot && tx.snapshot.val();
+  if (tx.committed && reason) {
+    await set(ref(db, 'giftLimits/' + username), null);
+    pushInBackground({ title: 'VIP hadiah berakhir', body: (reason === 'expired' ? 'Masa aktif habis.' : 'Limit request hadiah sudah habis.') + ' Akun kamu kembali menjadi user biasa.', tag: 'gift-end-' + Date.now(), type: 'vip', url: '/' }, { onlyUsers: [username] });
+  }
+  return user || null;
+}
+async function sweepGiftLimits() {
+  try {
+    const snap = await get(child(ref(db), 'giftLimits'));
+    const active = snap.exists() ? snap.val() : {};
+    for (const name of Object.keys(active || {})) {
+      const u = await getUserFromDb(name); // otomatis mengakhiri hadiah yang habis
+      if (!u || !u.giftLimit) await set(ref(db, 'giftLimits/' + name), null);
+    }
+  } catch (e) { console.error('[GIVE LIMIT] sweep:', e.message); }
+}
+setInterval(sweepGiftLimits, 60 * 1000).unref();
+
+async function giveLimitRequest(senderName, targetName, limit, days) {
+  const fail = (message, code) => { throw Object.assign(new Error(message), { statusCode: code || 400, isSafe: true }); };
+  if (!targetName || /[.#$\[\]\/\s]/.test(targetName)) fail('Username penerima tidak valid.');
+  if (targetName === senderName) fail('Tidak bisa mengirim limit ke akun sendiri.');
+  if (!Number.isInteger(limit) || limit < GIFT_LIMIT_MIN || limit > GIFT_LIMIT_MAX || limit % 10 !== 0) fail('Limit request harus ' + GIFT_LIMIT_MIN + ' sampai ' + GIFT_LIMIT_MAX + ' (kelipatan 10).');
+  if (!Number.isInteger(days) || days < GIFT_DAYS_MIN || days > GIFT_DAYS_MAX) fail('Masa aktif minimal ' + GIFT_DAYS_MIN + ' hari dan maksimal ' + GIFT_DAYS_MAX + ' hari.');
+  const sender = await getUserFromDb(senderName);
+  if (!canGiveLimit(sender)) fail('Fitur ini hanya untuk Plus dan Pro saja.', 403);
+  const eligibility = u => {
+    if (u.isAdmin || isCreatorActive(u)) return 'Akun admin/creator tidak bisa menerima limit.';
+    if (u.giftLimit && !giftLimitEnded(u, Date.now())) return 'User ini masih punya limit hadiah yang aktif.';
+    if (isVipActiveUser(u)) return 'User ini masih VIP/Plus/Pro aktif. Limit hanya bisa dikirim ke user biasa.';
+    return '';
+  };
+  const target = await getUserFromDb(targetName);
+  if (!target) fail('Username penerima tidak ditemukan.', 404);
+  if (eligibility(target)) fail(eligibility(target));
+
+  const units = limit / 10;
+  const now = Date.now();
+  const id = 'gl' + now + Math.random().toString(36).slice(2, 7);
+  const entries = [];
+  for (let i = 0; i < units; i++) entries.push('givelimit_' + targetName + '_' + id + '_' + i);
+
+  if (GIFT_LIMIT_DEDUCT_SENDER) {
+    let why = '';
+    const tx = await runTransaction(ref(db, 'users/' + senderName), u => {
+      why = '';
+      if (!u) return u;
+      const remaining = Number(u.baseQuota || BASE_QUOTA) - usedUnitsOf(u);
+      if (!canGiveLimit(u) || remaining < units) { why = 'Sisa limit Plus/Pro kamu tidak cukup (sisa ' + Math.max(0, remaining) * 10 + ' request).'; return; }
+      u.activatedEmails = (u.activatedEmails || []).concat(entries);
+      if (u.activatedEmails.length >= Number(u.baseQuota || BASE_QUOTA) + Number(u.bonusQuota || 0)) u.requestExhaustedAt = Date.now();
+      return u;
+    }, { applyLocally: false });
+    if (why || !tx.committed || !tx.snapshot.val()) fail(why || 'Gagal memotong limit, coba lagi.', 403);
+  }
+
+  const gift = { id, from: senderName, units, days, grantedAt: now, expiresAt: now + days * DAY_MS };
+  let problem = '';
+  let done = false;
+  try {
+    const tx = await runTransaction(ref(db, 'users/' + targetName), u => {
+      problem = '';
+      if (!u) return u;
+      if (u.giftLimit && giftLimitEnded(u, Date.now())) removeGiftFromUser(u);
+      problem = eligibility(u);
+      return problem ? undefined : applyGiftToUser(u, gift);
+    }, { applyLocally: false });
+    const saved = tx.snapshot && tx.snapshot.val();
+    done = !!(tx.committed && saved && saved.giftLimit && saved.giftLimit.id === id);
+  } finally {
+    if (!done && GIFT_LIMIT_DEDUCT_SENDER) await refillQuotaEntries(senderName, entries);
+  }
+  if (!done) fail(problem || 'Gagal mengirim limit, coba lagi.', 409);
+
+  await set(ref(db, 'giftLimits/' + targetName), gift.expiresAt);
+  await set(ref(db, 'giftLimitsSent/' + senderName + '/' + id), { to: targetName, limit, days, createdAt: now, expiresAt: gift.expiresAt });
+  pushInBackground({ title: 'Kamu dapat limit request!', body: senderName + ' mengirim ' + limit + ' request. Kamu jadi VIP selama ' + days + ' hari.', tag: id, type: 'vip', url: '/' }, { onlyUsers: [targetName] });
+  return gift;
+}
+async function getGiveLimitInfo(username) {
+  const u = await getUserFromDb(username);
+  const snap = await get(child(ref(db), 'giftLimitsSent/' + username));
+  const rows = Object.entries(snap.exists() ? snap.val() : {}).sort((a, b) => b[1].createdAt - a[1].createdAt).slice(0, 20);
+  const history = await Promise.all(rows.map(async ([id, r]) => {
+    const t = await getUserFromDb(r.to);
+    const active = !!(t && t.giftLimit && t.giftLimit.id === id);
+    const remaining = active ? Math.max(0, t.giftLimit.setBase - usedUnitsOf(t)) * 10 : 0;
+    return { to: r.to, limit: r.limit, days: r.days, expiresAt: r.expiresAt, active, remaining };
+  }));
+  return { canGive: canGiveLimit(u), remainingRequests: userVipRemainingRequests(u), deductSender: GIFT_LIMIT_DEDUCT_SENDER,
+    min: GIFT_LIMIT_MIN, max: GIFT_LIMIT_MAX, minDays: GIFT_DAYS_MIN, maxDays: GIFT_DAYS_MAX, history };
+}
+
 async function saveUserToDb(username, userData) { await set(ref(db, `users/${username}`), userData); }
 async function deleteUserFromDb(username) { await set(ref(db, `users/${username}`), null); }
 
@@ -1955,6 +2114,7 @@ async function demoteAdminToUser(username, reason, revokedBy) {
   const u = await getUserFromDb(clean);
   if (!u) return { ok: false, message: 'Akun tidak ditemukan.' };
   const previousLevel = adminLevelOf(u, clean);
+  delete u.giftLimit;
   u.isAdmin = false;
   u.adminLevel = 'user';
   u.accountTier = 'user';
@@ -4947,7 +5107,7 @@ function profileHtml(){
 }
 function renderNew(){
  if(!$('nq')){
-  $('list').innerHTML='<button class="icon-btn" style="margin-bottom:10px" onclick="showPanel(\\'chats\\')" aria-label="Kembali"><svg class="ic" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></button><button class="nc" onclick="newGroup()"><i><svg class="ic" viewBox="0 0 24 24"><path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 7M18 14a6 6 0 0 1 4 6"/></svg></i><span><b>Buat grup</b><small>Grup terbuka untuk semua pengguna</small></span></button><button class="nc" onclick="chatAdmin()"><i><svg class="ic" viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v5H4zM17 14h3v5h-3z"/></svg></i><span><b>Chat admin</b><small>Tanya atau minta bantuan langsung</small></span></button><input class="pf-in" id="nq" placeholder="Cari nama atau ID akun" oninput="renderNew()"><div class="muted" style="padding:8px">Daftar akun</div><div id="nl"></div>';
+  $('list').innerHTML='<button class="icon-btn" style="margin-bottom:10px" onclick="showPanel(\'chats\')" aria-label="Kembali"><svg class="ic" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></button><button class="nc" onclick="newGroup()"><i><svg class="ic" viewBox="0 0 24 24"><path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 7M18 14a6 6 0 0 1 4 6"/></svg></i><span><b>Buat grup</b><small>Grup terbuka untuk semua pengguna</small></span></button><button class="nc" onclick="chatAdmin()"><i><svg class="ic" viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v5H4zM17 14h3v5h-3z"/></svg></i><span><b>Chat admin</b><small>Tanya atau minta bantuan langsung</small></span></button><input class="pf-in" id="nq" placeholder="Cari nama atau ID akun" oninput="renderNew()"><div class="muted" style="padding:8px">Daftar akun</div><div id="nl"></div>';
  }
  var q=$('nq').value.toLowerCase().trim();
  $('nl').innerHTML=state.users.filter(function(u){return u.username!==state.user&&(u.username+' '+u.name+' '+u.id).toLowerCase().indexOf(q)>=0}).sort(function(a,b){return a.username.localeCompare(b.username)}).map(function(u){return '<div class="item" data-u="'+esc(u.username)+'" onclick="openDm(this.dataset.u)">'+avatar(u)+'<div class="item-main"><div class="item-title">'+esc(u.isAdmin?dn(u):u.name||u.username)+tier(u)+'</div><div class="preview">ID '+esc(u.id)+(u.bio?' · '+esc(u.bio):'')+'</div></div><span class="cb"><svg class="ic" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span></div>'}).join('')||'<div class="empty">Akun tidak ditemukan.</div>';
@@ -4993,7 +5153,7 @@ async function loadProfile(){
 function send(method,path,data,hdr){return fetch(path,{method:method,headers:Object.assign({'Content-Type':'application/json'},hdr||{}),body:JSON.stringify(data||{})}).then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d||{}}})})}
 function compressImg(file,max){
  return new Promise(function(resolve,reject){
-  if(!file||!/^image\\/(png|jpeg|webp)$/i.test(file.type))return reject(Error('Format foto harus PNG, JPG/JPEG, atau WEBP.'));
+  if(!file||!/^image\/(png|jpeg|webp)$/i.test(file.type))return reject(Error('Format foto harus PNG, JPG/JPEG, atau WEBP.'));
   if(file.size>8*1024*1024)return reject(Error('Ukuran foto terlalu besar. Maksimal 8 MB sebelum diproses.'));
   var img=new Image(),rd=new FileReader();
   rd.onload=function(){img.onload=function(){
@@ -5524,7 +5684,7 @@ function toast(msg,type,ms){var t=document.createElement('div');t.className='toa
 function pad(n){return String(n).padStart(2,'0')}
 function mmss(s){var n=Math.max(0,Math.round(Number(s)||0));return pad(Math.floor(n/60))+':'+pad(n%60)}
 function dur(s){var n=Math.max(0,Math.round(Number(s)||0));return Math.floor(n/60)+':'+pad(n%60)}
-function ratioParts(r,it){var m=String(r||'').match(/^(\\d+(?:\\.\\d+)?)\\s*[:x\\/]\\s*(\\d+(?:\\.\\d+)?)$/);if(m)return [Number(m[1]),Number(m[2])];if(it&&it.width&&it.height)return [it.width,it.height];return [9,16]}
+function ratioParts(r,it){var m=String(r||'').match(/^(\d+(?:\.\d+)?)\s*[:x\/]\s*(\d+(?:\.\d+)?)$/);if(m)return [Number(m[1]),Number(m[2])];if(it&&it.width&&it.height)return [it.width,it.height];return [9,16]}
 
 /* ---------- auth + api key (sama seperti dashboard) ---------- */
 function loadAuth(){S.user=(localStorage.getItem('savedUsername')||'').toLowerCase();S.token=localStorage.getItem('authToken')||''}
@@ -5551,6 +5711,9 @@ async function loadQuota(){
   try{var r=await api('/api/banggus-template/quota?username='+encodeURIComponent(S.user));var d=await r.json();
     if(d.success&&d.quotaInfo){var q=d.quotaInfo;el.textContent=Math.max(0,(q.totalQuota-(q.usedQuota||0))*10);S.blocked='';S.isAdmin=!!d.isAdmin}
     else{el.textContent='-';S.blocked=d.message||''}
+    var tierLocked=!d.success&&d.allowed===false;S.tierLocked=tierLocked;
+    ['link-btn','exp-btn'].forEach(function(id){var b=$(id);if(!b)return;b.disabled=tierLocked;b.style.opacity=tierLocked?'.45':'';b.title=tierLocked?S.blocked:''});
+    if(tierLocked)toast(S.blocked,'error');
   }catch(e){el.textContent='-'}
 }
 
@@ -5771,7 +5934,7 @@ function renderSlots(){
     var f=s&&s.dataUrl;
     return '<div class="slot '+(f?'filled':'empty')+'" data-i="'+i+'" role="button" aria-label="Ganti foto slot '+(i+1)+' dari galeri"><img src="'+esc(f?s.dataUrl:cover)+'" alt="" onerror="this.style.opacity=0"><span class="n">'+(i+1)+'</span><span class="p">'+PEN_I+'</span></div>';
   }).join('');
-  $('exp-btn').disabled=S.exporting||!S.slots.some(Boolean);
+  $('exp-btn').disabled=S.tierLocked||S.exporting||!S.slots.some(Boolean);
 }
 $('strip').addEventListener('click',function(e){var s=e.target.closest('.slot');if(!s)return;S.slotIdx=Number(s.getAttribute('data-i'));var inp=$('pick');inp.value='';inp.click()});
 function compressPhoto(file,cb){
@@ -5790,7 +5953,7 @@ function compressPhoto(file,cb){
 }
 $('pick').addEventListener('change',function(ev){
   var file=ev.target.files&&ev.target.files[0];if(!file)return;
-  if(!/^image\\/(png|jpe?g|webp)/.test(file.type)){toast('Pilih file foto (JPG, PNG, atau WEBP).','error');return}
+  if(!/^image\/(png|jpe?g|webp)/.test(file.type)){toast('Pilih file foto (JPG, PNG, atau WEBP).','error');return}
   if(file.size>10*1024*1024){toast('Ukuran foto maks 10MB.','error');return}
   compressPhoto(file,function(dataUrl){S.slots[S.slotIdx]={dataUrl:dataUrl,fileName:'foto-'+(S.slotIdx+1)+'.jpg'};renderSlots();pvRender();toast('Foto slot '+(S.slotIdx+1)+' diganti dan bergerak mengikuti JJ.','success',2200)});
 });
@@ -5836,11 +5999,12 @@ $('res-close').addEventListener('click',closeResult);$('res-ok').addEventListene
 
 /* ---------- buat template dari link / cari preset via kata kunci ---------- */
 async function fromLink(){
+  if(S.tierLocked){toast(S.blocked,'error');return}
   var inp=$('link-in'),raw=inp.value.trim();
   if(!S.user){needLogin();return}
   if(!raw){toast('Ketik kata kunci preset atau tempel link video dulu.','error');return}
   var btn=$('link-btn');
-  if(/^https?:\\/\\//i.test(raw)){
+  if(/^https?:\/\//i.test(raw)){
     // Mode 1: tempel link VT TikTok / YouTube / CapCut / preset -> cocokkan ke template katalog.
     btn.disabled=true;btn.textContent='Mencari preset...';
     try{
@@ -5862,7 +6026,7 @@ async function fromLink(){
   }catch(e){toast(e.message||'Gagal mencari preset. Coba lagi.','error',4500)}
   finally{btn.disabled=false;btn.textContent='Cari preset'}
 }
-function formatViews(n){var v=Number(n)||0;if(v>=1e6)return (v/1e6).toFixed(1).replace(/\\.0$/,'')+' jt';if(v>=1e3)return (v/1e3).toFixed(1).replace(/\\.0$/,'')+' rb';return String(v)}
+function formatViews(n){var v=Number(n)||0;if(v>=1e6)return (v/1e6).toFixed(1).replace(/\.0$/,'')+' jt';if(v>=1e3)return (v/1e3).toFixed(1).replace(/\.0$/,'')+' rb';return String(v)}
 function copyPresetText(t){
   if(navigator.clipboard&&navigator.clipboard.writeText)return navigator.clipboard.writeText(t);
   return new Promise(function(res,rej){var ta=document.createElement('textarea');ta.value=t;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();try{document.execCommand('copy');res()}catch(e){rej(e)}finally{document.body.removeChild(ta)}});
@@ -6293,7 +6457,7 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
  var BT=String.fromCharCode(96);
  var LOGO='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>';
  var SUGGEST=['Tulis caption promosi yang singkat dan menarik','Bantu saya memperbaiki kode program','Buatkan aplikasi todo list sederhana (kirim sebagai file)','Rencanakan versi saya dari aplikasi Catatan: fitur, layar, dan data','Beri ide konten video pendek'];
- var TEXT_EXT=/\\.(txt|md|markdown|csv|tsv|json|jsonc|js|mjs|cjs|jsx|ts|tsx|html|htm|css|scss|sass|less|py|java|kt|kts|php|rb|go|rs|c|h|cpp|hpp|cc|cs|swift|dart|lua|sh|bash|zsh|bat|ps1|sql|xml|yml|yaml|toml|ini|cfg|conf|log|vue|svelte|r|pl|gradle|properties|pdf|docx|xlsx|pptx|odt|ods|odp|rtf)$/i;
+ var TEXT_EXT=/\.(txt|md|markdown|csv|tsv|json|jsonc|js|mjs|cjs|jsx|ts|tsx|html|htm|css|scss|sass|less|py|java|kt|kts|php|rb|go|rs|c|h|cpp|hpp|cc|cs|swift|dart|lua|sh|bash|zsh|bat|ps1|sql|xml|yml|yaml|toml|ini|cfg|conf|log|vue|svelte|r|pl|gradle|properties|pdf|docx|xlsx|pptx|odt|ods|odp|rtf)$/i;
  var state={file:null,image:null,fileDigest:null,history:[],msgs:[],settings:null,adminSettings:null,busy:false,ctrl:null,restoredFor:null,adminLoaded:false,threads:[],activeId:null,reminders:[]};
  var MAXCH=250000; // batas pesan teks panjang (samakan dengan BANGGUS_MAX_MESSAGE_CHARS di server)
  function el(id){return document.getElementById(id);}
@@ -6322,7 +6486,7 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
  function loadReminders(){try{var r=JSON.parse(localStorage.getItem(remindersKey())||'[]');return Array.isArray(r)?r:[];}catch(e){return [];}}
  function saveReminders(){try{localStorage.setItem(remindersKey(),JSON.stringify(state.reminders.slice(-30)));}catch(e){}}
  function activeThread(){return state.threads.find(function(t){return t.id===state.activeId;})||null;}
- function deriveTitle(c){c=String(c||'').replace(/\\s+/g,' ').trim();return c.length?c.slice(0,42):'Tanpa judul';}
+ function deriveTitle(c){c=String(c||'').replace(/\s+/g,' ').trim();return c.length?c.slice(0,42):'Tanpa judul';}
  function newThreadObj(kind){
   return {id:'th_'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),title:'',kind:kind||'chat',createdAt:Date.now(),updatedAt:Date.now(),pinned:false,msgs:[],digests:[]};
  }
@@ -6339,12 +6503,12 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
   state.history=((th&&th.msgs)||[]).slice(-20).map(function(m){
    if(m.role==='user'){
     var c=m.content||'';
-    if(m.digest&&m.digest.text)c+='\\n[FILE: '+m.digest.name+' ('+Math.round((m.digest.size||0)/1024)+' KB)]\\nRingkasan isi yang terbaca:\\n'+m.digest.text.slice(0,3500)+'\\n[/FILE]';
-    else if(m.digest)c+='\\n[FILE terlampir: '+m.digest.name+'; isi dokumen dibaca pada pengiriman dan tetap menjadi konteks berkas ini]';
+    if(m.digest&&m.digest.text)c+='\n[FILE: '+m.digest.name+' ('+Math.round((m.digest.size||0)/1024)+' KB)]\nRingkasan isi yang terbaca:\n'+m.digest.text.slice(0,3500)+'\n[/FILE]';
+    else if(m.digest)c+='\n[FILE terlampir: '+m.digest.name+'; isi dokumen dibaca pada pengiriman dan tetap menjadi konteks berkas ini]';
     return {role:'user',content:c};
    }
    var c=m.content||'';
-   if(m.files&&m.files.length)c+='\\n[Asisten mengirim file: '+m.files.map(function(f){return f.name;}).join(', ')+']';
+   if(m.files&&m.files.length)c+='\n[Asisten mengirim file: '+m.files.map(function(f){return f.name;}).join(', ')+']';
    return {role:'assistant',content:c};
   });
  }
@@ -6467,28 +6631,28 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
   function hold(h){keep.push(h);return '@@k'+(keep.length-1)+'@@';}
   var s=String(raw);
   s=s.replace(new RegExp(BT+'([^'+BT+']+)'+BT,'g'),function(_,c){return hold('<code>'+esc(c)+'</code>');});
-  s=s.replace(/\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)/g,function(_,t,u){return hold('<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(t)+'</a>');});
-  s=s.replace(/(https?:\\/\\/[^\\s<]+[^\\s<.,;:!?)\\]'"])/g,function(u){return hold('<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(u)+'</a>');});
+  s=s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,function(_,t,u){return hold('<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(t)+'</a>');});
+  s=s.replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g,function(u){return hold('<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(u)+'</a>');});
   s=esc(s);
-  s=s.replace(/\\*\\*([^*]+)\\*\\*/g,'<strong>$1</strong>');
-  s=s.replace(/(^|[^*])\\*([^*\\s][^*]*)\\*/g,'$1<em>$2</em>');
-  s=s.replace(/@@k(\\d+)@@/g,function(_,i){return keep[+i];});
+  s=s.replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>');
+  s=s.replace(/(^|[^*])\*([^*\s][^*]*)\*/g,'$1<em>$2</em>');
+  s=s.replace(/@@k(\d+)@@/g,function(_,i){return keep[+i];});
   return s;
  }
  function codeBlock(code,lang){
   return '<div class="bai-code"><div class="bai-code-bar"><span>'+esc(lang||'kode')+'</span><button type="button" class="bai-copy" data-copy="code">Salin</button></div><pre><code>'+esc(code)+'</code></pre></div>';
  }
  function render(md){
-  var fence=BT+BT+BT,lines=String(md).replace(/\\r/g,'').split('\\n'),out=[],i=0;
-  var reUl=/^\\s*[-*\\u2022]\\s+/,reOl=/^\\s*\\d+[.)]\\s+/,reQ=/^>\\s?/,reH=/^(#{1,4})\\s+(.*)$/;
-  var reTree=/^[\\s\\u251c\\u2514\\u2502\\u2500\\-*a-zA-Z0-9_./()]+$/;
+  var fence=BT+BT+BT,lines=String(md).replace(/\r/g,'').split('\n'),out=[],i=0;
+  var reUl=/^\s*[-*\u2022]\s+/,reOl=/^\s*\d+[.)]\s+/,reQ=/^>\s?/,reH=/^(#{1,4})\s+(.*)$/;
+  var reTree=/^[\s\u251c\u2514\u2502\u2500\-*a-zA-Z0-9_./()]+$/;
   function special(l){return l.trim().indexOf(fence)===0||reH.test(l)||reUl.test(l)||reOl.test(l)||reQ.test(l)||(/[\u251c\u2514\u2502]/.test(l)&&reTree.test(l.trim()));}
   while(i<lines.length){
    var ln=lines[i],m;
    if(ln.trim().indexOf(fence)===0){
     var lang=ln.trim().slice(3).trim(),buf=[];i++;
     while(i<lines.length&&lines[i].trim().indexOf(fence)!==0){buf.push(lines[i]);i++;}
-    i++;out.push(codeBlock(buf.join('\\n'),lang));continue;
+    i++;out.push(codeBlock(buf.join('\n'),lang));continue;
    }
    if((m=reH.exec(ln))){out.push('<div class="bai-h bai-h'+m[1].length+'">'+inline(m[2])+'</div>');i++;continue;}
    if(reUl.test(ln)){var ul=[];while(i<lines.length&&reUl.test(lines[i])){ul.push('<li>'+inline(lines[i].replace(reUl,''))+'</li>');i++;}out.push('<ul>'+ul.join('')+'</ul>');continue;}
@@ -6497,7 +6661,7 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
    if(/[\u251c\u2514\u2502]/.test(ln)&&reTree.test(ln.trim())){
     var tl=[ln];i++;
     while(i<lines.length&&lines[i].trim()&&/[\u251c\u2514\u2502]/.test(lines[i])&&reTree.test(lines[i].trim())){tl.push(lines[i]);i++;}
-    out.push('<div class="bai-tree"><pre>'+esc(tl.join('\\n'))+'</pre></div>');continue;
+    out.push('<div class="bai-tree"><pre>'+esc(tl.join('\n'))+'</pre></div>');continue;
    }
    if(!ln.trim()){i++;continue;}
    var p=[inline(ln)];i++;
@@ -6512,7 +6676,8 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
  function setStatus(s){
   var box=el('banggus-ai-status');if(!box)return;
   box.setAttribute('data-s',s);
-  box.querySelector('em').textContent=s==='busy'?'Sedang mengetik...':s==='off'?'Dinonaktifkan admin':s==='err'?'Tidak terhubung':'Siap membantu';
+  var sb=el('banggus-ai-send');if(sb)sb.disabled=s==='off';
+  box.querySelector('em').textContent=s==='busy'?'Sedang mengetik...':s==='off'?'Tidak tersedia untuk akun ini':s==='err'?'Tidak terhubung':'Siap membantu';
  }
  function setQuota(text,pct,cls){
   el('banggus-ai-quota').textContent=text;
@@ -6568,7 +6733,7 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
     var tx=tc.getContext('2d');tx.fillStyle='#fff';tx.fillRect(0,0,tc.width,tc.height);tx.drawImage(img,0,0,tc.width,tc.height);
     var thumb=tc.toDataURL('image/jpeg',0.7);
     URL.revokeObjectURL(url);
-    var isPng=/png/i.test(file.type)||/\\.png$/i.test(file.name||'');
+    var isPng=/png/i.test(file.type)||/\.png$/i.test(file.name||'');
     var out=isPng?c.toDataURL('image/png'):jpegOf(c,0.85);
     if(out.length>3500000)out=jpegOf(c,0.8);
     resolve({name:file.name||'foto',data:out,preview:out,thumb:thumb});
@@ -6579,7 +6744,7 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
  }
  async function setImage(file){
   if(!file)return;
-  if(!/^image\\/(png|jpe?g)$/i.test(file.type)&&!/\\.(png|jpe?g)$/i.test(file.name||''))return toast('Foto harus berformat PNG atau JPG.');
+  if(!/^image\/(png|jpe?g)$/i.test(file.type)&&!/\.(png|jpe?g)$/i.test(file.name||''))return toast('Foto harus berformat PNG atau JPG.');
   if(file.size>15*1024*1024)return toast('Ukuran foto terlalu besar (maksimal 15 MB).');
   try{state.image=await imageToPayload(file);showImage();}catch(e){toast(e.message||'Gagal memproses foto.');}
  }
@@ -6615,7 +6780,7 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
  function b64ToText(b64){
   try{var bin=atob(String(b64||''));var u=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return new TextDecoder().decode(u);}catch(e){return '';}
  }
- var PREVIEW_TEXT_EXT=/\\.(txt|md|markdown|json|jsonc|js|mjs|cjs|jsx|ts|tsx|html?|css|scss|sass|less|py|java|kt|kts|dart|go|rs|rb|php|c|h|cpp|cc|cs|swift|sql|yml|yaml|xml|sh|bash|zsh|toml|ini|cfg|conf|properties|gradle|vue|svelte|lua|pl|r)$/i;
+ var PREVIEW_TEXT_EXT=/\.(txt|md|markdown|json|jsonc|js|mjs|cjs|jsx|ts|tsx|html?|css|scss|sass|less|py|java|kt|kts|dart|go|rs|rb|php|c|h|cpp|cc|cs|swift|sql|yml|yaml|xml|sh|bash|zsh|toml|ini|cfg|conf|properties|gradle|vue|svelte|lua|pl|r)$/i;
  function fileCard(f,enhanced){
   var url=f.url||(f.b64?b64ToUrl(f.b64,f.mime):'');
   if(url&&!f.url)f.url=url;
@@ -6672,7 +6837,7 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
   if(names.length<2)return null;
   var d=document.createElement('div');d.className='bai-tree';
   var t=document.createElement('div');t.className='bai-tree-title';t.textContent='Struktur proyek';
-  var pre=document.createElement('pre');pre.textContent=treeFromPaths(names).join('\\n');
+  var pre=document.createElement('pre');pre.textContent=treeFromPaths(names).join('\n');
   d.appendChild(t);d.appendChild(pre);
   return d;
  }
@@ -6878,7 +7043,7 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
    if(f.size>8*1024*1024)return toast('Ukuran file maksimal 8 MB.');
    state.file=f;state.fileDigest=null;
    // Ringkasan isi file disimpan di sisi klien agar pesan lanjutan tetap membawa isi berkas (kontinuitas topik).
-   if(/\\.(pdf|docx|xlsx|pptx|odt|ods|odp|rtf)$/i.test(f.name)){
+   if(/\.(pdf|docx|xlsx|pptx|odt|ods|odp|rtf)$/i.test(f.name)){
     state.fileDigest={name:f.name,size:f.size,kind:'binary',text:''};
    }else{
     var rd=new FileReader();
@@ -6919,6 +7084,7 @@ a.bai-fcard:hover{border-color:var(--accent,#3b7de6)}
   },
   stop:function(){if(state.ctrl){try{state.ctrl.abort();}catch(e){}}},
   async send(){
+   if(state.settings&&state.settings.enabled===false)return;
    if(state.busy){BanggusAI.stop();return;}
    var input=el('banggus-ai-input'),message=input.value.trim(),file=state.file,image=state.image;
    var fileDigest=state.fileDigest||null;
@@ -7526,8 +7692,12 @@ const htmlTemplate = `<!DOCTYPE html>
   @keyframes bgsFade { to { opacity:1; } }
   @keyframes bgsLoad { to { transform:scaleX(1); } }
   @media (prefers-reduced-motion: reduce) { #bgs-splash *, #bgs-splash { animation-duration:.01s !important; animation-delay:0s !important; } }
-  .nav-link.vip-locked { opacity:.45; cursor:not-allowed; }
+  .nav-link.vip-locked { opacity:.55; }
+  [data-tier-lock] { opacity:.45 !important; cursor:not-allowed !important; pointer-events:none !important; }
   .nav-link.vip-locked::after { content:'KHUSUS VIP'; margin-left:6px; font-size:9px; font-weight:700; }
+  .nav-link[data-tier-note] { flex-wrap:wrap; row-gap:2px; }
+  .nav-link[data-tier-note]::after { content:attr(data-tier-note); flex-basis:100%; margin:0; padding-left:26px; text-align:left; font-size:9.5px; font-weight:700; color:var(--warn); }
+  .tier-only-note { padding:9px 11px; border:1px solid var(--warn); border-radius:8px; color:var(--warn); font-size:11.5px; font-weight:700; text-align:center; }
   /* ===== Modal rekomendasi gabung saluran WhatsApp ===== */
   #ch-prompt-overlay{position:fixed;inset:0;z-index:2147483100;background:rgba(8,10,14,.68);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:18px;}
   #ch-prompt-overlay.hide{display:none;}
@@ -7725,6 +7895,7 @@ const htmlTemplate = `<!DOCTYPE html>
     <button onclick="BanggusAI.open()" data-nav="banggusai" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><path d="M7.5 7.5l2 2m5 5 2 2m0-9-2 2m-5 5-2 2"/><circle cx="12" cy="12" r="4"/></svg>AI Banggus<span class="badge badge-info" style="margin-left:auto;font-size:9px;padding:1px 6px;">AI</span></button>
     <button onclick="switchView('orders')" data-nav="orders" class="nav-link orders-nav"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>Orderan Saya</button>
     <div class="nav-section-label">Akun</div>
+    <button id="nav-give-limit" onclick="switchView('giveLimit')" data-nav="giveLimit" class="nav-link hide">🎁 Give Limit Request</button>
     <button onclick="switchView('vipshop')" data-nav="vipshop" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 4l3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/></svg>Beli VIP<span class="badge badge-warn" style="margin-left:auto; font-size:9px; padding:1px 6px;">HOT</span></button>
     <button onclick="location.href='/chat'" data-nav="chat" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Chat Publik<span id="chat-unread-badge" class="badge badge-err hide" style="margin-left:auto; font-size:9px; padding:1px 6px;">0</span></button>
     <button onclick="location.href='/chat#profile'" data-nav="profile" class="nav-link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Profil Akun</button>
@@ -8074,6 +8245,18 @@ const htmlTemplate = `<!DOCTYPE html>
         <div id="live-motion-help" class="live-note hide">Tombol TikTok akan menyimpan foto berakhiran .MP.jpg. Di TikTok tekan <b>+</b> lalu <b>Unggah</b>, dan pilih foto itu <b>langsung dari galeri</b> (jangan lewat menu Bagikan). Jika muncul label/ikon <b>Live</b>, foto live aktif. Dukungan ikon ini ditentukan TikTok dan berbeda tiap HP. iPhone tidak mendukung format ini.</div>
         <div id="live-share-help" class="live-opt-sub" style="text-align:center;">Di HP akan muncul menu bagikan, pilih TikTok. Jika tidak tersedia, media disimpan lalu aplikasi TikTok dibuka dan Anda tinggal memilihnya dari galeri.<br><b>Agar tetap HD:</b> sebelum memposting di TikTok, buka <b>Opsi lainnya</b> lalu aktifkan <b>Unggah kualitas tinggi (HD)</b>.</div>
       </div>
+    </div>
+
+    <div id="section-giveLimit" class="hide card" style="display:flex; flex-direction:column; gap:10px;">
+      <div class="section-head" style="margin:0;">Give Limit Request</div>
+      <div style="font-size:11px;color:var(--text-2);">Khusus Plus dan Pro. Penerima (user biasa) menjadi VIP sampai masa aktif atau limitnya habis.</div>
+      <div id="gl-remaining" style="font-size:11px;font-weight:700;color:var(--text-1);"></div>
+      <div><label class="field-label">Username *</label><input type="text" id="gl-target" class="inp" placeholder="Username penerima" autocomplete="off" autocapitalize="none"></div>
+      <div><label class="field-label">Limit Request * (300 - 1000)</label><input type="number" id="gl-limit" class="inp" min="300" max="1000" step="10" value="300"></div>
+      <div><label class="field-label">Masa Aktif * (3 - 15 hari)</label><input type="number" id="gl-days" class="inp" min="3" max="15" step="1" value="3"></div>
+      <button id="btn-gl-send" onclick="handleGiveLimit()" class="btn" style="width:100%;background:linear-gradient(135deg,#16a34a,#059669);color:white;">Kirim Limit</button>
+      <div class="section-head" style="margin:6px 0 0;">Riwayat Kiriman</div>
+      <div id="gl-history" style="display:flex;flex-direction:column;gap:6px;font-size:11px;color:var(--text-2);"></div>
     </div>
 
     <div id="section-vipshop" class="hide card" style="display:flex; flex-direction:column; gap:14px;">
@@ -8617,8 +8800,8 @@ const htmlTemplate = `<!DOCTYPE html>
       <div class="card" style="padding:14px;border-color:rgba(34,197,94,.35);">
         <div class="section-head" style="margin:0;">React WhatsApp</div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);margin-top:10px;font-size:11px;">
-          <div><div style="font-weight:800;color:var(--text-1);">Pemakaian hari ini</div><div style="font-size:9.5px;color:var(--text-2);margin-top:2px;">Maksimal 2x/hari • semua user termasuk VIP</div></div>
-          <span id="wr-daily-count" class="mono" style="font-weight:800;color:var(--text-1);white-space:nowrap;">—/2</span>
+          <div><div style="font-weight:800;color:var(--text-1);">Pemakaian hari ini</div><div style="font-size:9.5px;color:var(--text-2);margin-top:2px;">Maksimal 5x/hari • semua user termasuk VIP</div></div>
+          <span id="wr-daily-count" class="mono" style="font-weight:800;color:var(--text-1);white-space:nowrap;">—/5</span>
         </div>
         <div id="wr-health" class="hide" style="margin-top:10px;"></div>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
@@ -8631,7 +8814,7 @@ const htmlTemplate = `<!DOCTYPE html>
               <option value="v3">React WhatsApp V3</option>
               <option value="v4">React WhatsApp V4</option>
             </select>
-            <div style="font-size:9.5px;color:var(--text-2);margin-top:3px;">Limit request & batas 2x/hari sama untuk semua model (VIP juga kena).</div>
+            <div style="font-size:9.5px;color:var(--text-2);margin-top:3px;">Limit request & batas 5x/hari sama untuk semua model (VIP juga kena).</div>
           </div>
           <button id="btn-wr-send" onclick="handleWhatsAppReact()" class="btn" style="width:100%;background:linear-gradient(135deg,#16a34a,#059669);color:white;">Kirim React</button>
         </div>
@@ -9863,10 +10046,6 @@ function switchView(viewName) {
     showToast('Admin kedua hanya dapat mengatur Kontrol Akses Fitur.', 'error');
     viewName = 'accessControl';
   }
-  if (isFeatureVipLocked(VIEW_FEATURE_ID[viewName])) {
-    showToast('Fitur ini tidak tersedia untuk tingkat akun Anda.', 'error');
-    viewName = getFallbackView();
-  }
   if (isFeatureHidden(VIEW_FEATURE_ID[viewName])) viewName = getFallbackView();
   if (viewName === 'banggusTemplate') { location.href = '/banggus-template'; return; }
   if (viewName === 'profile') { location.href = '/chat#profile'; return; }
@@ -9875,7 +10054,7 @@ function switchView(viewName) {
   document.body.classList.toggle('chat-wide', viewName === 'chat');
   document.querySelectorAll('[data-nav]').forEach(el => { el.classList.toggle('active', el.dataset.nav === viewName); });
   { const dr = document.getElementById('nav-drawer'); if (dr && dr.classList.contains('open')) toggleMenu(); }
-  ['terminal-view','section-profile','section-announcement','section-chat','section-admin','section-request','section-vipshop','section-hdfoto','section-fotolive','section-orders','section-contact','section-analytics','section-accessControl','section-capcutpro','section-amBulk','section-banggusTemplate','section-svgToXml','section-imgToXml','section-instagramLikes','section-channelVote','section-whatsappReact','section-netflixPremium','section-viuPremium','section-cinema','section-downloadAllSosmed','section-restApi','section-apkDownload','section-creator','section-adminCreators','section-adminWithdrawals'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hide'); });
+  ['terminal-view','section-giveLimit','section-profile','section-announcement','section-chat','section-admin','section-request','section-vipshop','section-hdfoto','section-fotolive','section-orders','section-contact','section-analytics','section-accessControl','section-capcutpro','section-amBulk','section-banggusTemplate','section-svgToXml','section-imgToXml','section-instagramLikes','section-channelVote','section-whatsappReact','section-netflixPremium','section-viuPremium','section-cinema','section-downloadAllSosmed','section-restApi','section-apkDownload','section-creator','section-adminCreators','section-adminWithdrawals'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hide'); });
   stopNetflixStockPolling();
   document.body.classList.toggle('cinema-mode', viewName === 'cinema');
   document.getElementById('cinema-search-btn').classList.toggle('hide', viewName !== 'cinema');
@@ -9895,13 +10074,14 @@ function switchView(viewName) {
   else if (viewName === 'netflixPremium') { document.getElementById('section-netflixPremium').classList.remove('hide'); loadNetflixAccess(); loadNetflixHistory(); startNetflixStockPolling(); }
   else if (viewName === 'viuPremium') { document.getElementById('section-viuPremium').classList.remove('hide'); loadViuAccess(); loadViuHistory(); }
   else if (viewName === 'cinema') { document.getElementById('section-cinema').classList.remove('hide'); loadCinemaAccess(); }
+  else if (viewName === 'giveLimit') { document.getElementById('section-giveLimit').classList.remove('hide'); loadGiveLimit(); }
   else if (viewName === 'vipshop') {
     document.getElementById('section-vipshop').classList.remove('hide');
     loadVipShopItems(); loadUserTransactions();
   }
   else if (viewName === 'creator') { document.getElementById('section-creator').classList.remove('hide'); loadCreatorDashboard(); }
   else if (viewName === 'downloadAllSosmed') { document.getElementById('section-downloadAllSosmed').classList.remove('hide'); }
-  else if (viewName === 'restApi') { document.getElementById('section-restApi').classList.remove('hide'); renderToolsEndpoints(); }
+  else if (viewName === 'restApi') { document.getElementById('section-restApi').classList.remove('hide'); renderToolsEndpoints(); applyButtonLocks(); }
   else if (viewName === 'apkDownload') { document.getElementById('section-apkDownload').classList.remove('hide'); }
   else if (viewName === 'profile') { document.getElementById('section-profile').classList.remove('hide'); loadVerifiedEmails(); loadBanggussRestKeyState(); }
   else if (viewName === 'announcement') { document.getElementById('section-announcement').classList.remove('hide'); loadUserAnnouncements(); }
@@ -10067,7 +10247,7 @@ async function loadCapcutAccess() {
     const res = await fetch('/api/feature-access?feature=capcutPro&username=' + encodeURIComponent(loggedInUsername || ''));
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Gagal memuat akses');
-    textEl.innerText = data.vipOnly ? 'Khusus VIP' : 'Tersedia untuk user';
+    textEl.innerText = tierOnlyNote(data.tier) || (data.vipOnly ? 'Khusus VIP' : 'Tersedia untuk user');
     if (!data.enabled && !isAdminUser) { refreshFeatureVisibility(); return; }
     else if (data.vipOnly && !isVipUser && !isAdminUser) { btn.disabled = true; btn.innerText = 'Khusus VIP'; }
     else { btn.disabled = false; btn.innerText = 'Aktifkan CapCut Pro'; }
@@ -10119,7 +10299,7 @@ async function loadGenericFeatureAccess(featureId, textId, btnId, busyText, read
     const res = await fetch('/api/feature-access?feature=' + encodeURIComponent(featureId) + '&username=' + encodeURIComponent(loggedInUsername));
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Gagal memuat akses');
-    textEl.innerText = data.vipOnly ? 'Khusus VIP' : 'Tersedia untuk user';
+    textEl.innerText = tierOnlyNote(data.tier) || (data.vipOnly ? 'Khusus VIP' : 'Tersedia untuk user');
     if (!data.enabled && !isAdminUser) { refreshFeatureVisibility(); return; }
     if (data.vipOnly && !data.isVip && !isAdminUser) { btn.disabled = true; btn.innerText = 'Khusus VIP'; }
     else { btn.disabled = false; btn.innerText = readyText; }
@@ -10225,7 +10405,7 @@ async function loadInstagramLikesAccess() {
     const res = await fetch('/api/feature-access?feature=instagramLikes&username=' + encodeURIComponent(loggedInUsername));
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Gagal memuat akses');
-    textEl.innerText = data.vipOnly ? 'Khusus VIP' : 'Tersedia untuk user';
+    textEl.innerText = tierOnlyNote(data.tier) || (data.vipOnly ? 'Khusus VIP' : 'Tersedia untuk user');
     if (!data.enabled && !isAdminUser) { refreshFeatureVisibility(); return; }
     accessBlocked = data.vipOnly && !data.isVip && !isAdminUser;
     if (accessBlocked) { btn.disabled = true; btn.innerText = 'Khusus VIP'; }
@@ -10304,7 +10484,7 @@ async function loadChannelVoteAccess() {
     const res = await fetch('/api/feature-access?feature=channelVote&username=' + encodeURIComponent(loggedInUsername));
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Gagal memuat akses');
-    textEl.innerText = data.vipOnly ? 'Khusus VIP' : 'Tersedia untuk user';
+    textEl.innerText = tierOnlyNote(data.tier) || (data.vipOnly ? 'Khusus VIP' : 'Tersedia untuk user');
     if (!data.enabled && !isAdminUser) { refreshFeatureVisibility(); return; }
     if (data.vipOnly && !data.isVip && !isAdminUser) {
       btn.disabled = true; btn.innerText = 'Khusus VIP';
@@ -10360,7 +10540,7 @@ async function loadWhatsAppReactDaily() {
     waReactDailyRemaining = d.isAdmin ? null : d.remaining;
     el.textContent = d.isAdmin ? 'admin • tanpa batas' : (d.usedToday + '/' + d.limit);
     el.style.color = (!d.isAdmin && d.remaining === 0) ? 'var(--warn)' : 'var(--text-1)';
-  } catch(e) { el.textContent = '—/2'; waReactDailyRemaining = null; }
+  } catch(e) { el.textContent = '—/5'; waReactDailyRemaining = null; }
 }
 async function loadWhatsAppReactAccess() {
   const btn = document.getElementById('btn-wr-send');
@@ -10376,10 +10556,10 @@ async function loadWhatsAppReactAccess() {
     else btn.textContent = 'Kirim React';
   } catch (e) { showToast('Gagal memuat akses fitur', 'error'); }
   await loadWhatsAppReactDaily();
-  // Batas harian 2x/hari (termasuk VIP): tombol dikunci saat jatah hari ini habis.
+  // Batas harian 5x/hari (termasuk VIP): tombol dikunci saat jatah hari ini habis.
   if (!accessBlocked && waReactDailyRemaining === 0) {
     btn.disabled = true;
-    btn.textContent = 'Limit Harian Habis • 2x/Hari';
+    btn.textContent = 'Limit Harian Habis • 5x/Hari';
   }
 }
 function whatsappReactAuth() { return { username: loggedInUsername, token: localStorage.getItem('authToken') || '' }; }
@@ -10434,7 +10614,8 @@ function updateNetflixRecommendation() {
 }
 function onNetflixModelChange() {
   updateNetflixRecommendation();
-  loadNetflixAccess();
+  loadNetflixAccess().then(applyButtonLocks);
+  applyButtonLocks();
   loadNetflixStock();
   loadNetflixHistory();
   applyServiceHealth();
@@ -10465,7 +10646,7 @@ async function loadNetflixAccess() {
   try {
     const r = await fetch('/api/feature-access?feature=netflixPremium&username=' + encodeURIComponent(loggedInUsername));
     const d = await r.json(); if (!d.success) throw new Error(d.message || 'Gagal memuat akses');
-    label.textContent = d.vipOnly ? 'Khusus VIP' : 'Tersedia untuk semua user';
+    label.textContent = tierOnlyNote(d.tier) || (d.vipOnly ? 'Khusus VIP' : 'Tersedia untuk semua user');
     btn.disabled = (!d.enabled && !isAdminUser) || (d.vipOnly && !d.isVip && !isAdminUser);
     if (!d.enabled && !isAdminUser) btn.textContent = 'Fitur dinonaktifkan';
     else if (d.vipOnly && !d.isVip && !isAdminUser) btn.textContent = 'Khusus VIP';
@@ -10644,7 +10825,7 @@ async function loadViuAccess() {
     if (!d.success) throw new Error(d.message || 'Gagal memuat akses');
     if (!d.enabled && !isAdminUser) label.textContent = 'Fitur dinonaktifkan admin';
     else if (d.vipOnly && !d.isVip && !isAdminUser) label.textContent = 'Khusus VIP';
-    else label.textContent = d.vipOnly ? 'Khusus VIP' : 'Tersedia untuk semua user';
+    else label.textContent = tierOnlyNote(d.tier) || (d.vipOnly ? 'Khusus VIP' : 'Tersedia untuk semua user');
     const blocked = (!d.enabled && !isAdminUser) || (d.vipOnly && !d.isVip && !isAdminUser);
     btn.disabled = blocked;
     if (!d.enabled && !isAdminUser) btn.textContent = 'Fitur dinonaktifkan';
@@ -11386,6 +11567,133 @@ function isFeatureVipLocked(featureId) {
   return viewerAccountTier !== t; // plus: hanya Plus; pro: terkunci untuk selain Pro
 }
 
+function tierOnlyNote(tier) {
+  return tier === 'pro' ? 'Fitur ini hanya untuk pro saja' : (tier === 'plus' ? 'Fitur ini hanya untuk plus saja' : (tier === 'vip' ? 'Fitur ini hanya untuk VIP saja' : ''));
+}
+// Tulisan "hanya untuk pro/plus saja" di menu dan halaman fitur, tampil untuk semua user.
+function applyTierNotes() {
+  FEATURE_VIEW_ORDER.forEach(function(v) {
+    var f = featureAccessMap && featureAccessMap[VIEW_FEATURE_ID[v]];
+    var note = f && f.enabled !== false ? tierOnlyNote(f.tier) : '';
+    document.querySelectorAll('[data-nav="' + v + '"]').forEach(function(el) {
+      if (note) el.setAttribute('data-tier-note', note); else el.removeAttribute('data-tier-note');
+    });
+    var sec = document.getElementById(FEATURE_SECTION_IDS[v]);
+    if (!sec) return;
+    var box = sec.querySelector('.tier-only-note');
+    if (!note) { if (box) box.remove(); return; }
+    if (!box) { box = document.createElement('div'); box.className = 'tier-only-note'; sec.insertBefore(box, sec.firstChild); }
+    box.textContent = note;
+  });
+}
+
+async function loadGiveLimit() {
+  var list = document.getElementById('gl-history');
+  try {
+    const res = await fetch('/api/gift-limit/info', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ username: loggedInUsername, token: localStorage.getItem('authToken') || '' }) });
+    const d = await res.json();
+    if (!d.success) throw new Error(d.message || 'Gagal memuat');
+    document.getElementById('gl-remaining').textContent = d.canGive
+      ? 'Sisa limit kamu: ' + d.remainingRequests + ' request' + (d.deductSender ? ' (limit yang dikirim dipotong dari sini)' : '')
+      : 'Fitur ini hanya untuk Plus dan Pro saja';
+    document.getElementById('btn-gl-send').disabled = !d.canGive;
+    list.innerHTML = d.history.length ? d.history.map(function(h) {
+      var status = h.active ? 'Aktif, sisa ' + h.remaining + ' request, sampai ' + new Date(h.expiresAt).toLocaleString('id-ID') : 'Berakhir';
+      return '<div style="padding:8px;border:1px solid var(--line);border-radius:8px;"><b>' + escapeHtml(h.to) + '</b> • ' + Number(h.limit) + ' request • ' + Number(h.days) + ' hari<br>' + escapeHtml(status) + '</div>';
+    }).join('') : 'Belum ada kiriman.';
+  } catch (e) { list.textContent = e.message; }
+}
+
+async function handleGiveLimit() {
+  const target = document.getElementById('gl-target').value.trim().toLowerCase();
+  const limit = Number(document.getElementById('gl-limit').value);
+  const days = Number(document.getElementById('gl-days').value);
+  if (!target) return showToast('Username wajib diisi', 'error');
+  if (!Number.isInteger(limit) || limit < 300 || limit > 1000 || limit % 10 !== 0) return showToast('Limit request 300 - 1000 (kelipatan 10)', 'error');
+  if (!Number.isInteger(days) || days < 3 || days > 15) return showToast('Masa aktif 3 - 15 hari', 'error');
+  if (!confirm('Kirim ' + limit + ' request ke ' + target + ' dengan masa aktif ' + days + ' hari?')) return;
+  const btn = document.getElementById('btn-gl-send');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/gift-limit', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ username: loggedInUsername, token: localStorage.getItem('authToken') || '', target: target, limit: limit, days: days }) });
+    const d = await res.json();
+    showToast(d.message || (d.success ? 'Terkirim' : 'Gagal'), d.success ? 'success' : 'error');
+    if (d.success) { document.getElementById('gl-target').value = ''; loadVerifiedEmails(true); await refreshAccountView(); }
+  } catch (e) { showToast('Gagal terhubung ke server', 'error'); }
+  btn.disabled = false;
+  loadGiveLimit();
+}
+
+// Tombol proses dikunci bila akun tidak memenuhi akses yang diatur admin (mencegah spam error).
+let modelTierMap = {};
+let apiTierMap = {};
+let lastTierSignature = null;
+const ACTION_BUTTONS = {
+  generator: '#btn-send, [onclick="handleActivate()"]', hdfoto: '#btn-generate-hd', fotolive: '#btn-publish-live', capcutpro: '#btn-capcut-pro',
+  amBulk: '#btn-amb-generate', svgToXml: '#btn-svgtoxml', imgToXml: '#btn-imgtoxml', instagramLikes: '#btn-instagram-likes',
+  channelVote: '#btn-channel-vote', whatsappReact: '#btn-wr-send', netflixPremium: '#btn-netflix-generate', viuPremium: '#btn-viu-generate',
+  downloadAllSosmed: '#btn-dlall, #btn-dlall-captcha', restApi: '[onclick*="testBanggussRestApi"], [onclick*="testToolEndpoint"]'
+};
+function tierBlocks(tier) {
+  if (isAdminUser || !tier || tier === 'all') return false;
+  if (tier === 'disabled') return true;
+  if (viewerAccountTier === 'creator' || viewerAccountTier === 'pro') return false;
+  if (tier === 'vip') return !(viewerAccountTier === 'vip' || viewerAccountTier === 'plus' || viewerIsVip);
+  return viewerAccountTier !== tier;
+}
+function apiPathOfButton(b) {
+  var p = b.getAttribute('data-api-path');
+  if (p) return p;
+  var c = b.getAttribute('onclick') || '';
+  if (c.indexOf('send-link') > -1) return '/api/alightmotion/v5/magiclink';
+  if (c.indexOf('verify-link') > -1) return '/api/alightmotion/v5/verifikasi';
+  return '';
+}
+function setTierLock(btn, locked) {
+  if (locked) { btn.setAttribute('data-tier-lock', '1'); btn.disabled = true; }
+  else if (btn.hasAttribute('data-tier-lock')) { btn.removeAttribute('data-tier-lock'); btn.disabled = false; }
+}
+function applyButtonLocks() {
+  if (!featureAccessMap) return;
+  Object.keys(ACTION_BUTTONS).forEach(function(v) {
+    var featureLocked = isFeatureVipLocked(VIEW_FEATURE_ID[v]);
+    document.querySelectorAll(ACTION_BUTTONS[v]).forEach(function(btn) {
+      var locked = featureLocked;
+      if (v === 'netflixPremium') locked = locked || tierBlocks(modelTierMap['netflix_' + currentNetflixModel()]);
+      if (v === 'restApi') locked = locked || tierBlocks(apiTierMap[apiPathOfButton(btn)]);
+      if (v === 'downloadAllSosmed') locked = locked || tierBlocks(apiTierMap['/api/download/all']);
+      setTierLock(btn, locked);
+    });
+  });
+}
+// Kode pemuat fitur bisa menyalakan tombol lagi; tombol yang terkunci tetap dimatikan.
+new MutationObserver(function(list) {
+  list.forEach(function(m) { if (m.target.hasAttribute('data-tier-lock') && !m.target.disabled) m.target.disabled = true; });
+}).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['disabled'] });
+document.addEventListener('click', function(e) {
+  if (e.target.closest && e.target.closest('[data-tier-lock]')) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+
+// Tampilan akun diperbarui tanpa reload (mis. baru menerima limit dan menjadi VIP).
+async function refreshAccountView() {
+  try {
+    const res = await fetch('/api/auth/session', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ username: loggedInUsername, token: localStorage.getItem('authToken') || '' }) });
+    const d = await res.json();
+    if (!d.success) return;
+    isVipUser = !!d.isVip;
+    updateQuotaDisplay(d);
+    checkVipStatus(d);
+    document.getElementById('profile-quota').innerText = (Math.max(0, (d.totalQuota || 0) - (d.usedQuota || 0)) * 10).toLocaleString('id-ID') + ' request';
+    if (!d.isAdmin && !d.isCreator) {
+      const t = d.accountTier === 'pro' || d.accountTier === 'plus' ? d.accountTier : (d.accountTier === 'vip' || d.isVip ? 'vip' : 'user');
+      const badge = document.getElementById('role-badge');
+      badge.className = 'badge ' + (t === 'user' ? 'badge-muted' : 'badge-tier-' + t);
+      badge.innerText = t === 'user' ? 'User' : t.toUpperCase();
+      ['drawer-role', 'profile-role'].forEach(function(i) { var el = document.getElementById(i); if (el) { el.innerText = t.toUpperCase(); el.style.color = tierTextColor(t); } });
+    }
+  } catch (e) {}
+}
+
 function getFallbackView() {
   for (var i = 0; i < FEATURE_VIEW_ORDER.length; i++) {
     var v = FEATURE_VIEW_ORDER[i];
@@ -11399,8 +11707,8 @@ function applyFeatureVisibility() {
     var hidden = isFeatureHidden(VIEW_FEATURE_ID[v]);
     document.querySelectorAll('[data-nav="' + v + '"]').forEach(function(el) { el.style.display = hidden ? 'none' : ''; });
     var locked = isFeatureVipLocked(VIEW_FEATURE_ID[v]);
-    document.querySelectorAll('[data-nav="' + v + '"]').forEach(function(el) { el.disabled = locked; el.classList.toggle('vip-locked', locked); });
-    if (hidden || locked) {
+    document.querySelectorAll('[data-nav="' + v + '"]').forEach(function(el) { el.classList.toggle('vip-locked', locked); });
+    if (hidden) {
       var sec = document.getElementById(FEATURE_SECTION_IDS[v]);
       if (sec) sec.classList.add('hide');
       if (currentView === v) openFeatureView(getFallbackView());
@@ -11413,7 +11721,7 @@ async function refreshFeatureVisibility() {
   try {
     const res = await fetch('/api/feature-access?all=1&username=' + encodeURIComponent(loggedInUsername));
     const data = await res.json();
-    if (data && data.success && data.features) { viewerIsVip = !!data.isVip; viewerAccountTier = data.accountTier || (viewerIsVip?'vip':'user'); featureAccessMap = data.features; applyFeatureVisibility(); }
+    if (data && data.success && data.features) { viewerIsVip = !!data.isVip; viewerAccountTier = data.accountTier || (viewerIsVip?'vip':'user'); featureAccessMap = data.features; modelTierMap = data.modelTiers || {}; apiTierMap = data.apiTiers || {}; applyFeatureVisibility(); applyTierNotes(); applyButtonLocks(); const sig = data.accountTier + '|' + data.isVip + '|' + data.remainingRequests; if (lastTierSignature !== null && lastTierSignature !== sig) refreshAccountView(); lastTierSignature = sig; const gl = document.getElementById('nav-give-limit'); if (gl) gl.classList.toggle('hide', !data.canGiveLimit); }
   } catch (e) {}
 }
 
@@ -11819,7 +12127,7 @@ function renderToolsEndpoints() {
           '<button type="button" class="btn btn-ghost btn-xs" onclick="clearToolFile(\\''+ep.id+'\\')">Hapus Foto</button>'
           : '')+
         '<div style="display:flex;gap:8px;align-items:stretch;">'+
-          '<button onclick="testToolEndpoint(\\''+ep.id+'\\')" class="btn" style="flex:1;background:#cbb8ff;color:#21133f;border:1px solid #9670d9;">▶ EXECUTE</button>'+
+          '<button data-api-path="'+ep.path+'" onclick="testToolEndpoint(\\''+ep.id+'\\')" class="btn" style="flex:1;background:#cbb8ff;color:#21133f;border:1px solid #9670d9;">▶ EXECUTE</button>'+
           '<button onclick="copyRestCurl(\\'tool-'+ep.id+'\\')" class="btn btn-ghost" title="Salin cURL">▢</button>'+
         '</div>'+
         (ep.upload ?
@@ -12307,7 +12615,7 @@ async function loadXmlAccess(kind) {
       const span = btn.querySelector('span'); if (span) span.textContent = 'Khusus VIP';
       return;
     }
-    textEl.innerText = data.vipOnly ? 'Khusus VIP' : 'Tersedia untuk user';
+    textEl.innerText = tierOnlyNote(data.tier) || (data.vipOnly ? 'Khusus VIP' : 'Tersedia untuk user');
     btn.disabled = false;
     const span = btn.querySelector('span'); if (span) span.textContent = 'Convert ke XML';
   } catch (e) { textEl.innerText = 'Gagal memuat akses'; }
@@ -18307,7 +18615,7 @@ const server = http.createServer(async (req, res) => {
       const globalAiAccess = (await getFeatureAccessFromDb()).banggusAI || {enabled:true,tier:'all'};
       const globalAiTier = normalizeAccessTier(globalAiAccess.tier || 'all');
       if ((!cfg.enabled || !globalAiAccess.enabled || globalAiTier==='disabled') && !auth.user.isAdmin) return banggusJson(res, 403, {success:false,message:'Banggus AI sedang dinonaktifkan admin.'});
-      if (!userMatchesAccessTier(auth.user,globalAiTier) && !auth.user.isAdmin) return banggusJson(res,403,{success:false,message:'Banggus AI hanya tersedia untuk '+accessTierLabel(globalAiTier)+'.'});
+      if (!userMatchesAccessTier(auth.user,globalAiTier) && !auth.user.isAdmin) return banggusJson(res,403,{success:false,message:'Banggus AI hanya untuk '+accessTierLabel(globalAiTier)+'.'});
       const user = auth.user;
       const vip = !!user.isAdmin || isVipActiveUser(user);
       // Akses Banggus AI dan setiap model diperiksa di server berdasarkan tier akun.
@@ -18318,7 +18626,7 @@ const server = http.createServer(async (req, res) => {
         ? cfg.models.find(m => m.id === modelId && (m.active || user.isAdmin))
         : cfg.models.find(m => m.active && userMatchesAccessTier(user,m.tier));
       if (!model) return banggusJson(res, 403, {success:false,message:'Model tidak tersedia atau tidak sesuai tingkat akun.'});
-      if (!userMatchesAccessTier(user,model.tier)) return banggusJson(res, 403, {success:false,vipRequired:true,message:'Model ini hanya tersedia untuk '+accessTierLabel(model.tier)+'.'});
+      if (!userMatchesAccessTier(user,model.tier)) return banggusJson(res, 403, {success:false,vipRequired:true,message:'Model ini hanya untuk '+accessTierLabel(model.tier)+'.'});
       const prompt = String(body.message || '').trim();
       if (!prompt && !body.file && !body.image) return banggusJson(res, 400, {success:false,message:'Tulis pesan, lampirkan file, atau kirim foto terlebih dahulu.'});
       if (prompt.length > BANGGUS_MAX_MESSAGE_CHARS) return banggusJson(res, 400, {success:false,message:'Pesan terlalu panjang (maksimal ' + BANGGUS_MAX_MESSAGE_CHARS.toLocaleString('id-ID') + ' karakter). Untuk dokumen sangat panjang, kirim sebagai lampiran file.'});
@@ -18891,7 +19199,7 @@ const server = http.createServer(async (req, res) => {
       ADMIN_CONTROLLABLE_FEATURES.forEach(id => { visible[id] = { enabled: !!allAccess[id].enabled && normalizeAccessTier(allAccess[id].tier)!=='disabled', tier: allAccess[id].tier||'all', vipOnly: !!allAccess[id].vipOnly, regularOnly: !!allAccess[id].regularOnly }; });
       const viewer = String(parsedUrl.searchParams.get('username') || '').toLowerCase();
       const viewerObj = viewer ? await getUserFromDb(viewer) : null;
-      jsonResponse(res, 200, { success:true, features: visible, isVip: isVipActiveUser(viewerObj), accountTier: viewerObj?accountTierOf(viewerObj):'user' });
+      jsonResponse(res, 200, { success:true, features: visible, isVip: isVipActiveUser(viewerObj), accountTier: viewerObj?accountTierOf(viewerObj):'user', canGiveLimit: canGiveLimit(viewerObj), modelTiers: await getModelTierSettingsFromDb(), apiTiers: Object.fromEntries((await getApiAccessFromDb()).map(a => [a.path, a.tier])), remainingRequests: viewerObj ? userRequestStats(viewerObj).remainingRequests : 0 });
 
     } else if (parsedUrl.pathname === '/api/feature-access' && req.method === 'GET') {
       const rawFeatureId = parsedUrl.searchParams.get('feature') || 'capcutPro';
@@ -19263,7 +19571,7 @@ const server = http.createServer(async (req, res) => {
       const model = resolveNetflixModel(payload.model) || resolveNetflixModel('v1');
       const modelUser=await getUserFromDb(username),tierSettings=await getModelTierSettingsFromDb();
       const requiredTier=normalizeAccessTier(tierSettings['netflix_'+model.key]||(model.key==='v1'?'all':model.key==='v2'?'pro':'vip'));
-      if(!modelUser||(!modelUser.isAdmin&&!userMatchesAccessTier(modelUser,requiredTier)))return jsonResponse(res,403,{success:false,message:requiredTier==='disabled'?'Model Netflix '+model.key.toUpperCase()+' sedang dinonaktifkan admin.':'Model Netflix '+model.key.toUpperCase()+' hanya tersedia untuk '+accessTierLabel(requiredTier)+'.'});
+      if(!modelUser||(!modelUser.isAdmin&&!userMatchesAccessTier(modelUser,requiredTier)))return jsonResponse(res,403,{success:false,message:requiredTier==='disabled'?'Model Netflix '+model.key.toUpperCase()+' sedang dinonaktifkan admin.':'Model Netflix '+model.key.toUpperCase()+' hanya untuk '+accessTierLabel(requiredTier)+'.'});
 
       if (currentServerStatus !== 'online' && !(await isAdminUsername(username))) return jsonResponse(res,503,{success:false,message:'Server offline!'});
       if (model.key === 'v3') {
@@ -19275,7 +19583,7 @@ const server = http.createServer(async (req, res) => {
         const v3Feature = v3Access.netflixPremium || { enabled: true, vipOnly: false, tier: 'all' };
         const v3Tier = normalizeAccessTier(v3Feature.tier || (v3Feature.vipOnly?'vip':'all'));
         if ((!v3Feature.enabled || v3Tier==='disabled') && !v3IsAdmin) return jsonResponse(res,403,{success:false,message:'Fitur Netflix Premium sedang dinonaktifkan admin.'});
-        if (!userMatchesAccessTier(v3User,v3Tier) && !v3IsAdmin) return jsonResponse(res,403,{success:false,message:'Fitur Netflix Premium hanya tersedia untuk '+accessTierLabel(v3Tier)+'.'});
+        if (!userMatchesAccessTier(v3User,v3Tier) && !v3IsAdmin) return jsonResponse(res,403,{success:false,message:'Fitur Netflix Premium hanya untuk '+accessTierLabel(v3Tier)+'.'});
         let slotReserved = false;
         if (!v3IsAdmin) {
           slotReserved = await reserveNetflixV3Slot(username);
@@ -19757,8 +20065,23 @@ const server = http.createServer(async (req, res) => {
         return jsonResponse(res, 502, failBody);
       }
 
+    } else if ((parsedUrl.pathname === '/api/gift-limit' || parsedUrl.pathname === '/api/gift-limit/info') && req.method === 'POST') {
+      let p; try { p = JSON.parse((await readBody(req)) || '{}') || {}; } catch (e) { return jsonResponse(res, 400, { success: false, message: 'Format request tidak valid.' }); }
+      const sender = String(p.username || '').toLowerCase();
+      if (!sender || /[.#$\[\]\/\s]/.test(sender) || !(await validateSessionToken(sender, String(p.token || '')))) return jsonResponse(res, 401, { success: false, message: 'Sesi tidak valid. Silakan login ulang.' });
+      if (parsedUrl.pathname === '/api/gift-limit/info') return jsonResponse(res, 200, Object.assign({ success: true }, await getGiveLimitInfo(sender)));
+      if (currentServerStatus !== 'online') return jsonResponse(res, 503, { success: false, message: 'Server offline!' });
+      const target = String(p.target || '').trim().toLowerCase();
+      try {
+        const gift = await giveLimitRequest(sender, target, Number(p.limit), Number(p.days));
+        jsonResponse(res, 200, { success: true, message: (gift.units * 10) + ' request terkirim ke ' + target + ' (VIP ' + gift.days + ' hari).' });
+      } catch (e) {
+        if (!e.isSafe) console.error('[GIVE LIMIT]', e.message);
+        jsonResponse(res, e.statusCode || 500, { success: false, message: e.isSafe ? e.message : 'Gagal mengirim limit.' });
+      }
+
     } else if (parsedUrl.pathname === '/api/whatsapp-react/daily' && req.method === 'GET') {
-      // Status batas harian React WhatsApp (2x/hari untuk semua user termasuk VIP).
+      // Status batas harian React WhatsApp (5x/hari untuk semua user termasuk VIP).
       const username = String(parsedUrl.searchParams.get('username') || '').toLowerCase();
       const token = parsedUrl.searchParams.get('token') || '';
       if (!username || !(await validateSessionToken(username, token))) return jsonResponse(res, 401, { success:false, message:'Sesi tidak valid.' });
@@ -19770,7 +20093,7 @@ const server = http.createServer(async (req, res) => {
 
     } else if (parsedUrl.pathname === '/api/whatsapp-react' && req.method === 'POST') {
       // React WhatsApp memakai limit request yang sama dengan fitur lain: 1 proses = 1 poin limit = 10 request.
-      // BATAS HARIAN: maksimal 2x per hari untuk SEMUA user (VIP tetap kena, tidak bisa bypass); admin tanpa batas.
+      // BATAS HARIAN: maksimal 5x per hari untuk SEMUA user (VIP tetap kena, tidak bisa bypass); admin tanpa batas.
       // Akses (Semua User / VIP Saja / Nonaktif) diatur admin lewat Kontrol Akses Fitur.
       // Gagal = limit request dikembalikan otomatis (hitungan harian juga dikembalikan bila proses gagal). Semua proses (sukses/gagal) tercatat di riwayat Panel Admin.
       let payload; try { payload = JSON.parse(await readBody(req) || '{}'); } catch(e) { return jsonResponse(res,400,{success:false,message:'Format request tidak valid.'}); }
@@ -19781,7 +20104,7 @@ const server = http.createServer(async (req, res) => {
       const emojiInput = String(payload.emojis || '❤️ 👍').trim() || '❤️ 👍';
       const wrModel = ['v1', 'v2', 'v3', 'v4'].includes(String(payload.model || '').toLowerCase()) ? String(payload.model).toLowerCase() : 'v1';
       try { parseChannelPostUrl(channelUrl); } catch(e) { return jsonResponse(res,400,{success:false,message:e.message || 'URL saluran tidak valid.'}); }
-      // Cek batas harian 2x sebelum limit request dipakai, supaya user yang sudah habis jatah harian
+      // Cek batas harian 5x sebelum limit request dipakai, supaya user yang sudah habis jatah harian
       // tidak kehilangan poin request VIP-nya.
       const requesterObj = await getUserFromDb(requester);
       const isAdminReq = !!(requesterObj && requesterObj.isAdmin);
@@ -21343,6 +21666,7 @@ const server = http.createServer(async (req, res) => {
       targetObj.requestLimit = limit;
       targetObj.requestExhaustedAt = 0;
       targetObj.vipUntil = 0;
+      delete targetObj.giftLimit;
       targetObj.accountTier = newTier;
       targetObj.isVipAccount = newTier === 'vip';
       await saveUserToDb(cleanTarget, targetObj);
@@ -21373,6 +21697,7 @@ const server = http.createServer(async (req, res) => {
       if (targetObj.isAdmin) return jsonResponse(res, 400, { success: false, message: 'Tier akun admin tidak dapat diubah.' });
       const newTier = normalizeAdminTier(tier, '');
       if (!newTier) return jsonResponse(res, 400, { success: false, message: 'Tier harus plus, pro, atau vip.' });
+      delete targetObj.giftLimit;
       targetObj.accountTier = newTier;
       targetObj.isVipAccount = newTier === 'vip';
       await saveUserToDb(cleanTarget, targetObj);
@@ -21386,7 +21711,7 @@ const server = http.createServer(async (req, res) => {
       if (!masterGate(adminObj, username)) return jsonResponse(res, 403, { success: false, message: 'Admin kedua tidak dapat mencabut VIP.' });
       const cleanTarget = targetUser.toLowerCase();
       const targetObj = await getUserFromDb(cleanTarget);
-      if (targetObj) { targetObj.vipUntil = 0; targetObj.isVipAccount = false; targetObj.accountTier = 'user'; targetObj.baseQuota = BASE_QUOTA; targetObj.bonusQuota = 0; targetObj.requestLimit = 20; targetObj.activatedEmails = []; targetObj.requestExhaustedAt = 0; await saveUserToDb(cleanTarget, targetObj); }
+      if (targetObj) { delete targetObj.giftLimit; targetObj.vipUntil = 0; targetObj.isVipAccount = false; targetObj.accountTier = 'user'; targetObj.baseQuota = BASE_QUOTA; targetObj.bonusQuota = 0; targetObj.requestLimit = 20; targetObj.activatedEmails = []; targetObj.requestExhaustedAt = 0; await saveUserToDb(cleanTarget, targetObj); }
       jsonResponse(res, 200, { success: true });
 
     } else if (parsedUrl.pathname === '/api/admin/create-announcement' && req.method === 'POST') {
